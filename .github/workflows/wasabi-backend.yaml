@@ -1,20 +1,17 @@
 name: Build and Push wasabi-backend to GHCR
 
+# Static Analysis calls this after the tests and lint pass on a push to main; a manual
+# run publishes the dispatched ref as it is.
 on:
+  workflow_call:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - "containers/wasabi-backend/**"
-      - ".github/workflows/wasabi-backend.yaml"
 
 permissions:
   contents: read
   packages: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: image-wasabi-backend-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
