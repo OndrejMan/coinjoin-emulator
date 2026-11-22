@@ -1,22 +1,17 @@
 name: Build and Push joinmarket-client-server to GHCR
 
+# Static Analysis calls this after the tests and lint pass on a push to main; a manual
+# run publishes the dispatched ref as it is.
 on:
+  workflow_call:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - "containers/joinmarket-client-server/**"
-      - "vendor/joinmarket-clientserver"
-      - ".gitmodules"
-      - ".github/workflows/joinmarket-client-server.yaml"
 
 permissions:
   contents: read
   packages: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: image-joinmarket-client-server-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
