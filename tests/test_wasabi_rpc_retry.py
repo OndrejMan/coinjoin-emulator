@@ -102,6 +102,18 @@ def test_a_new_address_survives_the_key_cache_race() -> None:
     slept.assert_called_once()
 
 
+def test_a_new_address_survives_an_empty_key_sequence() -> None:
+    """A freshly started wallet once answered getnewaddress with .NET's empty First()."""
+    empty = {"code": -32603, "message": "Sequence contains no elements"}
+    with patch(
+        "manager.wasabi_clients.wasabi_client_base.requests.post",
+        side_effect=[ok({"error": empty}), ok({"result": {"address": "bcrt1qexample"}})],
+    ), patch("manager.wasabi_clients.wasabi_client_base.sleep") as slept:
+        assert client().get_new_address() == "bcrt1qexample"
+
+    slept.assert_called_once()
+
+
 def test_a_persisting_key_cache_race_still_fails() -> None:
     with patch(
         "manager.wasabi_clients.wasabi_client_base.requests.post",
