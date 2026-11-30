@@ -17,6 +17,7 @@ POSTMIX_SETTLEMENT_TIMEOUT_SECONDS = 300
 TRANSIENT_INTERNAL_ERRORS = (
     "Destination array was not long enough",
     "Collection was modified",
+    "Sequence contains no elements",
 )
 
 
