@@ -487,6 +487,8 @@ class EngineBase:
             print(f"- storing logs for {len(self.clients)} clients in parallel")
             with multiprocessing.pool.ThreadPool(LOG_DOWNLOAD_WORKERS) as pool:
                 pool.starmap(self.store_client_logs, [(client, data_path) for client in self.clients])
+
+            self.review_stored_logs(data_path)
         finally:
             if self.run_log is not None:
                 self.run_log.copy_to(os.path.join(experiment_path, "manager.log"))
@@ -614,6 +616,9 @@ class EngineBase:
 
     def store_engine_data(self, data_path: str):
         """Hook for engines to store their own records in the run's data directory."""
+
+    def review_stored_logs(self, data_path: str) -> None:
+        """Hook for engines to report what the stored logs of every container show."""
 
     def prepare_additional_funding(self, wallets):
         """
