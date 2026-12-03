@@ -49,9 +49,10 @@ The fields are as follows:
 - `blocks` field is the number of mined blocks after which the simulation terminates. If set to 0, the simulation will run indefinitely.
 - `default_version` field is the string representing of the version of wallet wasabi used for clients without the version specification.
 - `distributor_version` field is the string representing of the version of wallet wasabi used for the distributor client.
+- A version names a directory under `containers/wasabi-clients/`: a numbered release (`2.0.2` … `2.0.5`, `2.6.0`) or `latest`. The version decides the services: below 2.6.0 one backend coordinates, 2.6.0 runs a backend and a coordinator, and `latest` runs only a coordinator, because upstream removed the backend in 2.7 (clients read block filters from the node). `latest` cannot be mixed with other versions in one scenario.
 - `default_anon_score_target` field sets the default value of target anon score.
 - `default_redcoin_isolation` field sets the default option for redcoin isolation.
-- `backend` field is the configuration for the `wasabi-backend` container used in the simulation. The provided fields update the defaults.
+- `backend` field is the configuration of the Wasabi coordinator (the `wasabi-backend` container before 2.6.0, `wasabi-coordinator` from 2.6.0). The provided fields update the defaults in the version's `Config.json`; keys that version does not know are ignored (`latest` has no `MaxSuggestedAmountBase`).
 - `wallets` field is a list of wallet configurations. Each wallet configuration is a dictionary with the following fields:
   - `funds` is a list of funds (`int`s or `dict`s) the wallet will use for coinjoins. In case of a dictionary, the following keys are supported:
     - `value` is the amount of funds the wallet will use for coinjoins.
