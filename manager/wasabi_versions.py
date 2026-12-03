@@ -9,6 +9,9 @@ compared as number tuples, and ``latest`` sorts after every numbered release.
 import math
 
 LATEST = "latest"
+# Upstream removed the separate backend in 2.7: clients read block filters from the
+# node and talk only to the coordinator.
+FIRST_WITHOUT_BACKEND = "2.7.0"
 
 
 def version_key(version: str) -> tuple[float, ...]:
@@ -27,3 +30,8 @@ def version_at_least(version: str, minimum: str) -> bool:
 
 def version_below(version: str, limit: str) -> bool:
     return version_key(version) < version_key(limit)
+
+
+def has_backend(version: str) -> bool:
+    """Whether this client version needs the separate Wasabi backend."""
+    return version_below(version, FIRST_WITHOUT_BACKEND)
