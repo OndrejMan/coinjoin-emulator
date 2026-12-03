@@ -374,8 +374,8 @@ class WasabiEngine(EngineBase):
                 f"Redcoin isolation is ignored for wallet {idx} as it is curently supported only for version 2.0.3 and newer"
             )
 
-        # Only the patched 2.0.3-2.0.5 clients read these variables; 2.6.0 runs
-        # Wasabi unmodified, so its wallets keep the default privacy profile.
+        # Only the patched 2.0.3-2.0.5 clients read these variables; 2.6.0 and later
+        # run Wasabi unmodified, so their wallets keep the default privacy profile.
         if (anon_score_target is not None or redcoin_isolation is not None) and version_at_least(version, "2.6.0"):
             anon_score_target = None
             redcoin_isolation = None

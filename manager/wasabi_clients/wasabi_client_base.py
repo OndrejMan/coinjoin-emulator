@@ -40,6 +40,9 @@ def _is_transient(error) -> bool:
 
 
 class WasabiClientBase:
+    # HTTP basic credentials of the client's JSON-RPC server; None sends none.
+    rpc_auth: tuple[str, str] | None = None
+
     def __init__(
         self,
         host="localhost",
@@ -72,6 +75,7 @@ class WasabiClientBase:
                     f"http://{self.host}:{self.port}/{(wallet_name or WALLET_NAME) if wallet else ''}",
                     data=json.dumps(request),
                     proxies=dict(http=self.proxy),
+                    auth=self.rpc_auth,
                     timeout=timeout,
                 )
             # A refused connection is as transient as a timeout: the wallet API can
@@ -126,6 +130,9 @@ class WasabiClientBase:
 
     def wallet_started(self, timeout=None) -> bool:
         info = self.get_wallet_info(timeout=timeout)
+        # 2.6.0 reports "state"; from 2.7 getwalletinfo reports "loaded" instead.
+        if "loaded" in info:
+            return "balance" in info and info["loaded"] is True
         return "balance" in info and info.get("state", "Started") == "Started"
 
     def wait_wallet(self, timeout=None):
@@ -151,6 +158,10 @@ class WasabiClientBase:
         }
         return self._rpc(request)
 
+    def _fee_params(self):
+        """Fee arguments of a ``send`` call: the node's estimate for two blocks."""
+        return {"feeTarget": 2}
+
     def send(self, invoices):
         unspent_coins = self._list_unspent_coins()
         random.shuffle(unspent_coins)
@@ -172,7 +183,7 @@ class WasabiClientBase:
             "params": {
                 "payments": payments,
                 "coins": coins,
-                "feeTarget": 2,
+                **self._fee_params(),
                 "password": "",
             },
         }
@@ -205,7 +216,7 @@ class WasabiClientBase:
             "params": {
                 "payments": [{"sendto": destination, "amount": total, "label": "postmix", "subtractFee": True}],
                 "coins": [{"transactionid": coin["txid"], "index": coin["index"]} for coin in selected],
-                "feeTarget": 2,
+                **self._fee_params(),
                 "password": "",
             },
         }
