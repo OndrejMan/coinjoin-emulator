@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from manager.engine.configuration import ScenarioConfig, WalletConfig
-from manager.engine.wasabi_engine import WasabiEngine
+from manager.engine.wasabi_engine import WasabiEngine, upstream_builds
 from manager.wasabi_backend_factory import (
     BackendArchitecture,
     detect_backend_architecture,
@@ -184,3 +184,44 @@ def test_latest_client_pays_its_two_block_estimate_as_a_fee_rate() -> None:
     assert isinstance(params, dict)
     assert params["feeRate"] == 145
     assert "feeTarget" not in params
+
+
+def store_upstream_record(data_path: Path, container: str, component: str, ref: str, commit: str) -> None:
+    directory = data_path / container / component
+    directory.mkdir(parents=True)
+    (directory / "wasabi-upstream.json").write_text(
+        f'{{"repository": "upstream", "requested": "latest", "ref": "{ref}", "commit": "{commit}"}}\n'
+    )
+
+
+def test_containers_from_one_upstream_build_raise_no_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store_upstream_record(tmp_path, "wasabi-coordinator", "coordinator", "v2.8.5", "a" * 40)
+    store_upstream_record(tmp_path, "wasabi-client-000", "client", "v2.8.5", "a" * 40)
+
+    assert upstream_builds(str(tmp_path)) == {f"v2.8.5 ({'a' * 40})": ["wasabi-client-000", "wasabi-coordinator"]}
+    latest_engine().review_stored_logs(str(tmp_path))
+    assert capsys.readouterr().out == ""
+
+
+def test_clients_newer_than_the_coordinator_are_reported(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    store_upstream_record(tmp_path, "wasabi-coordinator", "coordinator", "v2.8.5", "a" * 40)
+    for index in range(3):
+        store_upstream_record(tmp_path, f"wasabi-client-{index:03}", "client", "v2.8.6", "b" * 40)
+
+    latest_engine().review_stored_logs(str(tmp_path))
+
+    assert capsys.readouterr().out.splitlines() == [
+        "[WARNING] Wasabi containers ran different upstream builds:",
+        f"- v2.8.5 ({'a' * 40}): wasabi-coordinator",
+        f"- v2.8.6 ({'b' * 40}): wasabi-client-000 and 2 more",
+    ]
+
+
+def test_a_run_without_upstream_records_is_not_reviewed(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "wasabi-coordinator" / "coordinator").mkdir(parents=True)
+
+    latest_engine().review_stored_logs(str(tmp_path))
+
+    assert capsys.readouterr().out == ""

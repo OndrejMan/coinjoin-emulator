@@ -36,6 +36,8 @@ SUCCESSFUL_BROADCAST_RE = re.compile(
 )
 WASABI_COORDINATOR_LOG_PATH = "/home/wasabi/.walletwasabi/coordinator/Logs.txt"
 WASABI_CLIENT_DATA_PATH = "/home/wasabi/.walletwasabi/client/"
+# Written by the run.sh of the latest images into the data each container stores.
+WASABI_UPSTREAM_RECORD = "wasabi-upstream.json"
 WASABI_SETTLEMENT_BLOCKS_AFTER_LIMIT = 3
 DEFAULT_DISTRIBUTOR_STARTUP_TIMEOUT = 900
 # Once the wallets can no longer fill the coordinator's minimum input count, every round
@@ -69,6 +71,24 @@ def coordinator_retry_reason(coordinator_logs):
 def successful_broadcast_txids(log_texts: Iterable[str]) -> set[str]:
     """Extract unique normalized transaction ids from Wasabi broadcast records."""
     return {match.group(1).lower() for log_text in log_texts for match in SUCCESSFUL_BROADCAST_RE.finditer(log_text)}
+
+
+def upstream_builds(data_path: str) -> dict[str, list[str]]:
+    """Group the stored containers by the WalletWasabi build their image recorded.
+
+    Only the ``latest`` images write the record. Each image resolves ``latest`` when it
+    is built, so a coordinator and its clients can come from different releases.
+    """
+    builds: dict[str, list[str]] = {}
+    for record_path in sorted(Path(data_path).rglob(WASABI_UPSTREAM_RECORD)):
+        container = record_path.relative_to(data_path).parts[0]
+        try:
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+            build = f"{record['ref']} ({record['commit']})"
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            build = f"unreadable record ({error!r})"
+        builds.setdefault(build, []).append(container)
+    return builds
 
 
 class WasabiEngine(EngineBase):
@@ -495,6 +515,16 @@ class WasabiEngine(EngineBase):
             "positive_count": len(successful_txids),
             "sources": [os.path.relpath(path, data_path) for path in log_paths],
         }
+
+    def review_stored_logs(self, data_path: str) -> None:
+        """Warn when the stored containers did not all run the same WalletWasabi build."""
+        builds = upstream_builds(data_path)
+        if len(builds) < 2:
+            return
+        print("[WARNING] Wasabi containers ran different upstream builds:")
+        for build, containers in sorted(builds.items()):
+            others = f" and {len(containers) - 1} more" if len(containers) > 1 else ""
+            print(f"- {build}: {containers[0]}{others}")
 
     def client_gone_message(self, client, error):
         state = None
