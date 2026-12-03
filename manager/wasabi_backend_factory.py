@@ -7,6 +7,7 @@ from manager.wasabi_backend_26 import WasabiBackend26
 from manager.wasabi_backend_protocol import WasabiBackendProtocol
 from manager.wasabi_coordinator import WasabiCoordinator
 from manager.wasabi_coordinator_protocol import WasabiCoordinatorProtocol
+from manager.wasabi_versions import version_at_least
 
 
 class BackendArchitecture(Enum):
@@ -30,7 +31,7 @@ def detect_backend_architecture(versions: set[str]) -> BackendArchitecture:
         LEGACY for versions < 2.6.0 (integrated backend+coordinator)
         SPLIT for versions >= 2.6.0 (separate backend and coordinator)
     """
-    return BackendArchitecture.SPLIT if any(version >= "2.6.0" for version in versions) else BackendArchitecture.LEGACY
+    return BackendArchitecture.SPLIT if any(version_at_least(version, "2.6.0") for version in versions) else BackendArchitecture.LEGACY
 
 
 def create_backend(
