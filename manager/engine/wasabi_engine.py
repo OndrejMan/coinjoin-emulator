@@ -28,6 +28,7 @@ from manager.wasabi_backend_factory import (
 from manager.wasabi_backend_protocol import WasabiBackendProtocol
 from manager.wasabi_clients import WasabiClient
 from manager.wasabi_coordinator_protocol import WasabiCoordinatorProtocol
+from manager.wasabi_versions import version_at_least, version_below
 
 SUCCESSFUL_BROADCAST_RE = re.compile(
     r"successfully\s+broadcast(?:ed)?\s+(?:the\s+)?coinjoin(?:\s+transaction)?:\s*([0-9a-f]{64})",
@@ -351,13 +352,13 @@ class WasabiEngine(EngineBase):
             wasabi_config.redcoin_isolation if wasabi_config else self.scenario.default_redcoin_isolation
         )
 
-        if anon_score_target is not None and version < "2.0.3":
+        if anon_score_target is not None and version_below(version, "2.0.3"):
             anon_score_target = None
             print(
                 f"Anon Score Target is ignored for wallet {idx} as it is curently supported only for version 2.0.3 and newer"
             )
 
-        if redcoin_isolation is not None and version < "2.0.3":
+        if redcoin_isolation is not None and version_below(version, "2.0.3"):
             redcoin_isolation = None
             print(
                 f"Redcoin isolation is ignored for wallet {idx} as it is curently supported only for version 2.0.3 and newer"
@@ -365,7 +366,7 @@ class WasabiEngine(EngineBase):
 
         # Only the patched 2.0.3-2.0.5 clients read these variables; 2.6.0 runs
         # Wasabi unmodified, so its wallets keep the default privacy profile.
-        if (anon_score_target is not None or redcoin_isolation is not None) and version >= "2.6.0":
+        if (anon_score_target is not None or redcoin_isolation is not None) and version_at_least(version, "2.6.0"):
             anon_score_target = None
             redcoin_isolation = None
             print(
@@ -403,8 +404,8 @@ class WasabiEngine(EngineBase):
                 f"{self.args.image_prefix}wasabi-client:{version}",
                 env=client_env,
                 ports={37128: 37132 + idx},
-                cpu=(0.3 if version < "2.0.4" else 0.1),
-                memory=(1024 if version < "2.0.4" else 768),
+                cpu=(0.3 if version_below(version, "2.0.4") else 0.1),
+                memory=(1024 if version_below(version, "2.0.4") else 768),
             )
         except Exception as e:
             print(f"- could not start {name} ({e})")
