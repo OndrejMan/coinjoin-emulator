@@ -3,18 +3,11 @@
 # cache; a manual `docker build` needs --no-cache to pick up a new release.
 FROM mcr.microsoft.com/dotnet/sdk:10.0
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1
-RUN apt-get update && apt-get install -y patch && rm -rf /var/lib/apt/lists/*
 
 ARG WASABI_REF=latest
 WORKDIR /src
 COPY fetch_upstream.sh /src/
 RUN ./fetch_upstream.sh "$WASABI_REF" /src/wasabi /src/wasabi-upstream.json
-
-WORKDIR /src/wasabi
-# Keep the node's reject reason in the log and in the RPC error instead of only
-# NBitcoin's generic description of the error code.
-COPY broadcast_error.patch /src/wasabi/
-RUN patch --binary -p1 < broadcast_error.patch
 
 WORKDIR /src/wasabi/WalletWasabi.Daemon
 # NuGet Audit can flag a transitive dependency pinned by a release, and warnings
