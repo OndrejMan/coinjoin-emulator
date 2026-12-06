@@ -54,9 +54,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push
+        id: build
+        # QEMU can intermittently segfault during package configuration in these arm64 builds.
+        continue-on-error: ${{ contains(fromJSON('["2.0.2", "2.0.2.1", "2.0.2.2"]'), matrix.version) }}
         uses: docker/build-push-action@v6
-        with:
+        with: &build_inputs
           context: ./containers/wasabi-clients/${{ matrix.version }}
           push: true
           platforms: linux/amd64,linux/arm64
           tags: ghcr.io/${{ env.REPO_OWNER }}/wasabi-client:${{ matrix.version }}
+
+      - name: Retry build and push
+        if: steps.build.outcome == 'failure'
+        uses: docker/build-push-action@v6
+        with: *build_inputs
