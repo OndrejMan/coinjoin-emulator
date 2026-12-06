@@ -36,6 +36,8 @@ SUCCESSFUL_BROADCAST_RE = re.compile(
 )
 WASABI_COORDINATOR_LOG_PATH = "/home/wasabi/.walletwasabi/coordinator/Logs.txt"
 WASABI_CLIENT_DATA_PATH = "/home/wasabi/.walletwasabi/client/"
+# Written by the run.sh of the latest images into the data each container stores.
+WASABI_UPSTREAM_RECORD = "wasabi-upstream.json"
 WASABI_SETTLEMENT_BLOCKS_AFTER_LIMIT = 3
 DEFAULT_DISTRIBUTOR_STARTUP_TIMEOUT = 900
 # Once the wallets can no longer fill the coordinator's minimum input count, every round
@@ -69,6 +71,24 @@ def coordinator_retry_reason(coordinator_logs):
 def successful_broadcast_txids(log_texts: Iterable[str]) -> set[str]:
     """Extract unique normalized transaction ids from Wasabi broadcast records."""
     return {match.group(1).lower() for log_text in log_texts for match in SUCCESSFUL_BROADCAST_RE.finditer(log_text)}
+
+
+def upstream_builds(data_path: str) -> dict[str, list[str]]:
+    """Group the stored containers by the WalletWasabi build their image recorded.
+
+    Only the ``latest`` images write the record. Each image resolves ``latest`` when it
+    is built, so a coordinator and its clients can come from different releases.
+    """
+    builds: dict[str, list[str]] = {}
+    for record_path in sorted(Path(data_path).rglob(WASABI_UPSTREAM_RECORD)):
+        container = record_path.relative_to(data_path).parts[0]
+        try:
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+            build = f"{record['ref']} ({record['commit']})"
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            build = f"unreadable record ({error!r})"
+        builds.setdefault(build, []).append(container)
+    return builds
 
 
 class WasabiEngine(EngineBase):
@@ -111,6 +131,9 @@ class WasabiEngine(EngineBase):
             self.backend_architecture = self.determine_backend_architecture()
         return self.backend_architecture
 
+    def runs_backend(self) -> bool:
+        return self.architecture() != BackendArchitecture.COORDINATOR_ONLY
+
     def runs_coordinator(self) -> bool:
         """Whether a separate coordinator runs; before 2.6.0 the backend coordinates."""
         return self.architecture() != BackendArchitecture.LEGACY
@@ -119,12 +142,11 @@ class WasabiEngine(EngineBase):
         """Addresses of the node and the Wasabi services a client container needs."""
         if self.node is None:
             raise RuntimeError("Bitcoin node is not initialized")
-        if self.backend is None:
-            raise RuntimeError("Wasabi backend is not initialized")
-        env = {
-            "ADDR_BTC_NODE": self.args.btc_node_ip or self.node.internal_ip,
-            "ADDR_WASABI_BACKEND": self.args.wasabi_backend_ip or self.backend.internal_ip,
-        }
+        env = {"ADDR_BTC_NODE": self.args.btc_node_ip or self.node.internal_ip}
+        if self.runs_backend():
+            if self.backend is None:
+                raise RuntimeError("Wasabi backend is not initialized")
+            env["ADDR_WASABI_BACKEND"] = self.args.wasabi_backend_ip or self.backend.internal_ip
         if self.runs_coordinator():
             if self.coordinator is None:
                 raise RuntimeError(
@@ -145,7 +167,9 @@ class WasabiEngine(EngineBase):
             self.prepare_image(image_name, path)
 
     def infrastructure_names(self) -> list[str]:
-        names = [*super().infrastructure_names(), "wasabi-backend"]
+        names = super().infrastructure_names()
+        if self.runs_backend():
+            names.append("wasabi-backend")
         if self.runs_coordinator():
             names.append("wasabi-coordinator")
         return [*names, "wasabi-client-distributor"]
@@ -157,7 +181,8 @@ class WasabiEngine(EngineBase):
             self.prepare_image(name, path)
 
     def start_engine_infrastructure(self):
-        self.start_wasabi_backend()
+        if self.runs_backend():
+            self.start_wasabi_backend()
         if self.runs_coordinator():
             self.start_wasabi_coordinator()
 
@@ -225,7 +250,7 @@ class WasabiEngine(EngineBase):
             sleep(1)
 
     def start_wasabi_coordinator(self):
-        """Start the Wasabi coordinator (only for split architecture)."""
+        """Start the Wasabi coordinator (split and coordinator-only architectures)."""
         if self.node is None:
             raise RuntimeError("Bitcoin node is not initialized")
         if self.backend_architecture is None:
@@ -279,7 +304,7 @@ class WasabiEngine(EngineBase):
         """Upload the coordinator Config.json with the scenario backend overrides."""
         if self.node is None:
             raise RuntimeError("Bitcoin node is not initialized")
-        # v2.6.0 coordinator reads its WabiSabi settings from Config.json (not WabiSabiConfig.json).
+        # From v2.6.0 the coordinator reads its WabiSabi settings from Config.json (not WabiSabiConfig.json).
         # Source template is Config.json; still substitute ADDR_BTC_NODE so the RPC endpoint is valid.
         config_path = f"./containers/wasabi-coordinator/{version}/Config.json"
         with open(config_path, "r") as config_file:
@@ -374,8 +399,8 @@ class WasabiEngine(EngineBase):
                 f"Redcoin isolation is ignored for wallet {idx} as it is curently supported only for version 2.0.3 and newer"
             )
 
-        # Only the patched 2.0.3-2.0.5 clients read these variables; 2.6.0 runs
-        # Wasabi unmodified, so its wallets keep the default privacy profile.
+        # Only the patched 2.0.3-2.0.5 clients read these variables; 2.6.0 and later
+        # run Wasabi unmodified, so their wallets keep the default privacy profile.
         if (anon_score_target is not None or redcoin_isolation is not None) and version_at_least(version, "2.6.0"):
             anon_score_target = None
             redcoin_isolation = None
@@ -435,22 +460,23 @@ class WasabiEngine(EngineBase):
         self.driver.stop(f"wasabi-client-{idx:03}")
 
     def store_engine_logs(self, data_path: str) -> ProducerLabelEvidence:
-        try:
-            self.driver.download(
-                "wasabi-backend",
-                "/home/wasabi/.walletwasabi/backend/",
-                os.path.join(data_path, "wasabi-backend"),
-            )
-            print("- stored backend logs")
-        except Exception:
-            print("- could not store backend logs")
-            return {
-                "engine": "wasabi",
-                "complete": False,
-                "reason": "could not download Wasabi backend logs",
-                "positive_rule": "transaction id appears in a successful coordinator broadcast record",
-                "sources": [],
-            }
+        if self.runs_backend():
+            try:
+                self.driver.download(
+                    "wasabi-backend",
+                    "/home/wasabi/.walletwasabi/backend/",
+                    os.path.join(data_path, "wasabi-backend"),
+                )
+                print("- stored backend logs")
+            except Exception:
+                print("- could not store backend logs")
+                return {
+                    "engine": "wasabi",
+                    "complete": False,
+                    "reason": "could not download Wasabi backend logs",
+                    "positive_rule": "transaction id appears in a successful coordinator broadcast record",
+                    "sources": [],
+                }
 
         if self.runs_coordinator():
             try:
@@ -462,6 +488,14 @@ class WasabiEngine(EngineBase):
                 print("- stored coordinator logs")
             except Exception:
                 print("- could not store coordinator logs")
+                if not self.runs_backend():
+                    return {
+                        "engine": "wasabi",
+                        "complete": False,
+                        "reason": "could not download Wasabi coordinator logs",
+                        "positive_rule": "transaction id appears in a successful coordinator broadcast record",
+                        "sources": [],
+                    }
 
         label_root = os.path.join(
             data_path,
@@ -481,6 +515,16 @@ class WasabiEngine(EngineBase):
             "positive_count": len(successful_txids),
             "sources": [os.path.relpath(path, data_path) for path in log_paths],
         }
+
+    def review_stored_logs(self, data_path: str) -> None:
+        """Warn when the stored containers did not all run the same WalletWasabi build."""
+        builds = upstream_builds(data_path)
+        if len(builds) < 2:
+            return
+        print("[WARNING] Wasabi containers ran different upstream builds:")
+        for build, containers in sorted(builds.items()):
+            others = f" and {len(containers) - 1} more" if len(containers) > 1 else ""
+            print(f"- {build}: {containers[0]}{others}")
 
     def client_gone_message(self, client, error):
         state = None

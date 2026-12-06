@@ -1,0 +1,46 @@
+diff --git a/WalletWasabi/Serialization/Config.cs b/WalletWasabi/Serialization/Config.cs
+index ee213eb..823e2bd 100644
+--- a/WalletWasabi/Serialization/Config.cs
++++ b/WalletWasabi/Serialization/Config.cs
+@@ -34,6 +34,7 @@ public static partial class Encode
+ 			("RegTestBitcoinRpcUri", String(cfg.RegTestBitcoinRpcUri)),
+ 			("BitcoinRpcConnectionString", String(cfg.BitcoinRpcConnectionString)),
+ 			("ConfirmationTarget", UInt(cfg.ConfirmationTarget)),
++			("MiningFeeRate", cfg.MiningFeeRate is { } miningFeeRate ? Decimal(miningFeeRate) : null),
+ 			("DoSSeverity", MoneyBitcoins(cfg.DoSSeverity)),
+ 			("DoSMinTimeForFailedToVerify", TimeSpan(cfg.DoSMinTimeForFailedToVerify) ),
+ 			("DoSMinTimeForCheating", TimeSpan(cfg.DoSMinTimeForCheating) ),
+@@ -113,6 +114,7 @@ public static partial class Decode
+ 			RegTestBitcoinRpcUri = get.Required("RegTestBitcoinRpcUri", String),
+ 			BitcoinRpcConnectionString = get.Required("BitcoinRpcConnectionString", String),
+ 			ConfirmationTarget = get.Required("ConfirmationTarget", UInt),
++			MiningFeeRate = get.Optional("MiningFeeRate", Decimal.Map(d => (decimal?) d)),
+ 			DoSSeverity = get.Required("DoSSeverity", MoneyBitcoins),
+ 			DoSMinTimeForFailedToVerify = get.Required("DoSMinTimeForFailedToVerify", TimeSpan),
+ 			DoSMinTimeForCheating = get.Required("DoSMinTimeForCheating", TimeSpan),
+diff --git a/WalletWasabi/WabiSabi/Coordinator/Rounds/RoundParameters.cs b/WalletWasabi/WabiSabi/Coordinator/Rounds/RoundParameters.cs
+index ca0ff24..948708f 100644
+--- a/WalletWasabi/WabiSabi/Coordinator/Rounds/RoundParameters.cs
++++ b/WalletWasabi/WabiSabi/Coordinator/Rounds/RoundParameters.cs
+@@ -87,7 +87,7 @@ public record RoundParameters
+ 	{
+ 		return new RoundParameters(
+ 			wabiSabiConfig.Network,
+-			miningFeeRate,
++			wabiSabiConfig.MiningFeeRate is { } fixedRate ? new FeeRate(fixedRate) : miningFeeRate,
+ 			minInputCountByRound ?? wabiSabiConfig.MinInputCountByRound,
+ 			wabiSabiConfig.MaxInputCountByRound,
+ 			new MoneyRange(wabiSabiConfig.MinRegistrableAmount, wabiSabiConfig.MaxRegistrableAmount),
+diff --git a/WalletWasabi/WabiSabi/Coordinator/WabiSabiConfig.cs b/WalletWasabi/WabiSabi/Coordinator/WabiSabiConfig.cs
+index 0645332..ea47002 100644
+--- a/WalletWasabi/WabiSabi/Coordinator/WabiSabiConfig.cs
++++ b/WalletWasabi/WabiSabi/Coordinator/WabiSabiConfig.cs
+@@ -28,6 +28,8 @@ public class WabiSabiConfig : ConfigBase
+ 
+ 	public uint ConfirmationTarget { get; init; } = 108;
+ 
++	public decimal? MiningFeeRate { get; init; } = null;
++
+ 	public Money DoSSeverity { get; init; } = Money.Coins(0.1m);
+ 
+ 	public TimeSpan DoSMinTimeForFailedToVerify { get; init; } = TimeSpan.FromDays(31);
