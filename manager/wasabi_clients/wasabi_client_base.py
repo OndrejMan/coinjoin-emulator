@@ -7,6 +7,7 @@ from typing import TypedDict
 import requests
 
 from manager.exceptions import RpcError
+from manager.wasabi_versions import version_below
 
 WALLET_NAME = "wallet"
 
@@ -61,7 +62,7 @@ class WasabiClientBase:
         request["jsonrpc"] = "2.0"
         request["id"] = "1"
 
-        if self.version < "2.0.4":
+        if version_below(self.version, "2.0.4"):
             wallet = False
 
         last_error = None
@@ -240,7 +241,7 @@ class WasabiClientBase:
         and its new outputs are absent. Check every coin, including score-1
         inputs, against the node before declaring the sweep ready.
         """
-        if self.version < "2.6.0":
+        if version_below(self.version, "2.6.0"):
             return
         deadline = monotonic() + POSTMIX_SETTLEMENT_TIMEOUT_SECONDS
         reason = "coinjoin has not stopped"

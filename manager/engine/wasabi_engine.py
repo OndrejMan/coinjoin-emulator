@@ -28,6 +28,7 @@ from manager.wasabi_backend_factory import (
 from manager.wasabi_backend_protocol import WasabiBackendProtocol
 from manager.wasabi_clients import WasabiClient
 from manager.wasabi_coordinator_protocol import WasabiCoordinatorProtocol
+from manager.wasabi_versions import version_at_least, version_below
 
 SUCCESSFUL_BROADCAST_RE = re.compile(
     r"successfully\s+broadcast(?:ed)?\s+(?:the\s+)?coinjoin(?:\s+transaction)?:\s*([0-9a-f]{64})",
@@ -105,6 +106,33 @@ class WasabiEngine(EngineBase):
         """Determine which backend architecture to use based on scenario versions."""
         return detect_backend_architecture(self.versions)
 
+    def architecture(self) -> BackendArchitecture:
+        if self.backend_architecture is None:
+            self.backend_architecture = self.determine_backend_architecture()
+        return self.backend_architecture
+
+    def runs_coordinator(self) -> bool:
+        """Whether a separate coordinator runs; before 2.6.0 the backend coordinates."""
+        return self.architecture() != BackendArchitecture.LEGACY
+
+    def wasabi_service_env(self) -> dict[str, str]:
+        """Addresses of the node and the Wasabi services a client container needs."""
+        if self.node is None:
+            raise RuntimeError("Bitcoin node is not initialized")
+        if self.backend is None:
+            raise RuntimeError("Wasabi backend is not initialized")
+        env = {
+            "ADDR_BTC_NODE": self.args.btc_node_ip or self.node.internal_ip,
+            "ADDR_WASABI_BACKEND": self.args.wasabi_backend_ip or self.backend.internal_ip,
+        }
+        if self.runs_coordinator():
+            if self.coordinator is None:
+                raise RuntimeError(
+                    f"Wasabi coordinator is not initialized for the {self.architecture().value} architecture"
+                )
+            env["ADDR_WASABI_COORDINATOR"] = self.coordinator.internal_ip
+        return env
+
     def prepare_images(self):
         print("Preparing images")
         self.prepare_image("btc-node")
@@ -118,7 +146,7 @@ class WasabiEngine(EngineBase):
 
     def infrastructure_names(self) -> list[str]:
         names = [*super().infrastructure_names(), "wasabi-backend"]
-        if (self.backend_architecture or self.determine_backend_architecture()) == BackendArchitecture.SPLIT:
+        if self.runs_coordinator():
             names.append("wasabi-coordinator")
         return [*names, "wasabi-client-distributor"]
 
@@ -129,12 +157,8 @@ class WasabiEngine(EngineBase):
             self.prepare_image(name, path)
 
     def start_engine_infrastructure(self):
-        if self.backend_architecture is None:
-            self.backend_architecture = self.determine_backend_architecture()
-
         self.start_wasabi_backend()
-
-        if self.backend_architecture == BackendArchitecture.SPLIT:
+        if self.runs_coordinator():
             self.start_wasabi_coordinator()
 
     def start_wasabi_backend(self):
@@ -285,20 +309,7 @@ class WasabiEngine(EngineBase):
             )
 
     def start_distributor(self):
-        if self.node is None:
-            raise RuntimeError("Bitcoin node is not initialized")
-        if self.backend is None:
-            raise RuntimeError("Wasabi backend is not initialized")
-
-        backend_address = self.backend.internal_ip
-        distributor_env = {
-            "ADDR_BTC_NODE": self.args.btc_node_ip or self.node.internal_ip,
-            "ADDR_WASABI_BACKEND": self.args.wasabi_backend_ip or backend_address,
-        }
-        if self.backend_architecture == BackendArchitecture.SPLIT:
-            if self.coordinator is None:
-                raise RuntimeError("Wasabi coordinator is not initialized for the split architecture")
-            distributor_env["ADDR_WASABI_COORDINATOR"] = self.coordinator.internal_ip
+        distributor_env = self.wasabi_service_env()
 
         distributor_version = self.scenario.distributor_version or self.scenario.default_version
         wasabi_client_distributor_ip, wasabi_client_distributor_ports, route = self.driver.run(
@@ -351,13 +362,13 @@ class WasabiEngine(EngineBase):
             wasabi_config.redcoin_isolation if wasabi_config else self.scenario.default_redcoin_isolation
         )
 
-        if anon_score_target is not None and version < "2.0.3":
+        if anon_score_target is not None and version_below(version, "2.0.3"):
             anon_score_target = None
             print(
                 f"Anon Score Target is ignored for wallet {idx} as it is curently supported only for version 2.0.3 and newer"
             )
 
-        if redcoin_isolation is not None and version < "2.0.3":
+        if redcoin_isolation is not None and version_below(version, "2.0.3"):
             redcoin_isolation = None
             print(
                 f"Redcoin isolation is ignored for wallet {idx} as it is curently supported only for version 2.0.3 and newer"
@@ -365,7 +376,7 @@ class WasabiEngine(EngineBase):
 
         # Only the patched 2.0.3-2.0.5 clients read these variables; 2.6.0 runs
         # Wasabi unmodified, so its wallets keep the default privacy profile.
-        if (anon_score_target is not None or redcoin_isolation is not None) and version >= "2.6.0":
+        if (anon_score_target is not None or redcoin_isolation is not None) and version_at_least(version, "2.6.0"):
             anon_score_target = None
             redcoin_isolation = None
             print(
@@ -374,24 +385,15 @@ class WasabiEngine(EngineBase):
                 "fresh coin per round)"
             )
 
-        if self.node is None:
-            raise RuntimeError("Bitcoin node is not initialized")
-        if self.backend is None:
-            raise RuntimeError("Wasabi backend is not initialized")
-
-        backend_address = self.backend.internal_ip
+        service_env = self.wasabi_service_env()
 
         sleep(random.random() * 3)
         name = f"wasabi-client-{idx:03}"
         optional_env = {
-            "ADDR_BTC_NODE": self.args.btc_node_ip or self.node.internal_ip,
-            "ADDR_WASABI_BACKEND": self.args.wasabi_backend_ip or backend_address,
+            **service_env,
             "WASABI_ANON_SCORE_TARGET": (str(anon_score_target) if anon_score_target else None),
             "WASABI_REDCOIN_ISOLATION": (str(redcoin_isolation) if redcoin_isolation is not None else None),
         }
-
-        if self.backend_architecture == BackendArchitecture.SPLIT and self.coordinator is not None:
-            optional_env["ADDR_WASABI_COORDINATOR"] = self.coordinator.internal_ip
 
         # The driver passes the environment straight to the container runtime,
         # which has no representation for an unset value.
@@ -403,8 +405,8 @@ class WasabiEngine(EngineBase):
                 f"{self.args.image_prefix}wasabi-client:{version}",
                 env=client_env,
                 ports={37128: 37132 + idx},
-                cpu=(0.3 if version < "2.0.4" else 0.1),
-                memory=(1024 if version < "2.0.4" else 768),
+                cpu=(0.3 if version_below(version, "2.0.4") else 0.1),
+                memory=(1024 if version_below(version, "2.0.4") else 768),
             )
         except Exception as e:
             print(f"- could not start {name} ({e})")
@@ -450,7 +452,7 @@ class WasabiEngine(EngineBase):
                 "sources": [],
             }
 
-        if self.backend_architecture == BackendArchitecture.SPLIT:
+        if self.runs_coordinator():
             try:
                 self.driver.download(
                     "wasabi-coordinator",
@@ -463,7 +465,7 @@ class WasabiEngine(EngineBase):
 
         label_root = os.path.join(
             data_path,
-            "wasabi-coordinator" if self.backend_architecture == BackendArchitecture.SPLIT else "wasabi-backend",
+            "wasabi-coordinator" if self.runs_coordinator() else "wasabi-backend",
         )
         log_paths: list[str] = sorted(
             str(path) for path in Path(label_root).rglob("Logs.txt") if path.is_file()
@@ -644,7 +646,7 @@ class WasabiEngine(EngineBase):
             )
 
     def _get_current_round(self) -> int:
-        if self.backend_architecture == BackendArchitecture.SPLIT:
+        if self.runs_coordinator():
             return len(
                 successful_broadcast_txids([self.driver.peek("wasabi-coordinator", WASABI_COORDINATOR_LOG_PATH)])
             )
