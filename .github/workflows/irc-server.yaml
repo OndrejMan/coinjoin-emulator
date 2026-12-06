@@ -1,17 +1,18 @@
 name: Build and Push irc-server to GHCR
 
+# Static Analysis calls this after the tests and lint pass on a push to main; a manual
+# run publishes the dispatched ref as it is.
 on:
+  workflow_call:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - "containers/irc-server/**"
-      - ".github/workflows/irc-server.yaml"
 
 permissions:
   contents: read
   packages: write
+
+concurrency:
+  group: image-irc-server-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-push:

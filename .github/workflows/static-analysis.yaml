@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   static-analysis:
     runs-on: ubuntu-latest
@@ -42,3 +46,98 @@ jobs:
 
       - name: Run pylint
         run: uv run pylint manager manager.py
+
+  # Which images a push to main changed; the filters are the paths each image is built from.
+  changes:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      btc-node: ${{ steps.filter.outputs.btc-node }}
+      irc-server: ${{ steps.filter.outputs.irc-server }}
+      joinmarket-client-server: ${{ steps.filter.outputs.joinmarket-client-server }}
+      wasabi-backend: ${{ steps.filter.outputs.wasabi-backend }}
+      wasabi-clients: ${{ steps.filter.outputs.wasabi-clients }}
+      wasabi-coordinator: ${{ steps.filter.outputs.wasabi-coordinator }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            btc-node:
+              - containers/btc-node/**
+              - .github/workflows/btc-node.yaml
+            irc-server:
+              - containers/irc-server/**
+              - .github/workflows/irc-server.yaml
+            joinmarket-client-server:
+              - containers/joinmarket-client-server/**
+              - vendor/joinmarket-clientserver
+              - .gitmodules
+              - .github/workflows/joinmarket-client-server.yaml
+            wasabi-backend:
+              - containers/wasabi-backend/**
+              - .github/workflows/wasabi-backend.yaml
+            wasabi-clients:
+              - containers/wasabi-clients/**
+              - .github/workflows/wasabi-clients.yaml
+            wasabi-coordinator:
+              - containers/wasabi-coordinator/**
+              - .github/workflows/wasabi-coordinator.yaml
+
+  # The images are published only after the tests and lint pass.
+  emulator-manager:
+    if: github.event_name == 'push'
+    needs: static-analysis
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/main.yaml
+
+  btc-node:
+    if: needs.changes.outputs.btc-node == 'true'
+    needs: [static-analysis, changes]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/btc-node.yaml
+
+  irc-server:
+    if: needs.changes.outputs.irc-server == 'true'
+    needs: [static-analysis, changes]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/irc-server.yaml
+
+  joinmarket-client-server:
+    if: needs.changes.outputs.joinmarket-client-server == 'true'
+    needs: [static-analysis, changes]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/joinmarket-client-server.yaml
+
+  wasabi-backend:
+    if: needs.changes.outputs.wasabi-backend == 'true'
+    needs: [static-analysis, changes]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/wasabi-backend.yaml
+
+  wasabi-clients:
+    if: needs.changes.outputs.wasabi-clients == 'true'
+    needs: [static-analysis, changes]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/wasabi-clients.yaml
+
+  wasabi-coordinator:
+    if: needs.changes.outputs.wasabi-coordinator == 'true'
+    needs: [static-analysis, changes]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/wasabi-coordinator.yaml

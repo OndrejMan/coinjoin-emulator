@@ -1,17 +1,18 @@
 name: Build and Push wasabi-coordinator to GHCR
 
+# Static Analysis calls this after the tests and lint pass on a push to main; a manual
+# run publishes the dispatched ref as it is.
 on:
+  workflow_call:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - 'containers/wasabi-coordinator/**'
-      - '.github/workflows/wasabi-coordinator.yaml'
 
 permissions:
   contents: read
   packages: write
+
+concurrency:
+  group: image-wasabi-coordinator-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   list-coordinator-versions:

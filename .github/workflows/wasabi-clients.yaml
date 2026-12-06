@@ -1,17 +1,18 @@
 name: Build and Push wasabi-clients to GHCR
 
+# Static Analysis calls this after the tests and lint pass on a push to main; a manual
+# run publishes the dispatched ref as it is.
 on:
+  workflow_call:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - 'containers/wasabi-clients/**'
-      - '.github/workflows/wasabi-clients.yaml'
 
 permissions:
   contents: read
   packages: write
+
+concurrency:
+  group: image-wasabi-clients-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   list-wasabi-versions:
