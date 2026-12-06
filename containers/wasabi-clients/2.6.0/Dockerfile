@@ -25,6 +25,12 @@ RUN patch --binary -p1 < broadcast_error.patch
 COPY filter_match.patch /home/wasabi/wasabi-src/filter_match.patch
 RUN patch --binary -p1 < filter_match.patch
 
+# Write wallet.json under the key manager's lock; a new block filter and an output
+# registration saving the wallet at once raced on wallet.json.new and ended the client.
+# Upstream fixed it the same way in v2.8.4 (WalletWasabi commit 0681cae4).
+COPY wallet_write_lock.patch /home/wasabi/wasabi-src/wallet_write_lock.patch
+RUN patch --binary -p1 < wallet_write_lock.patch
+
 WORKDIR /home/wasabi/wasabi-src/WalletWasabi.Daemon
 # NuGet Audit flags NU1903 for a transitive dependency pinned by this release and
 # warnings are errors here, so an unchanged rebuild fails. run.sh calls `dotnet

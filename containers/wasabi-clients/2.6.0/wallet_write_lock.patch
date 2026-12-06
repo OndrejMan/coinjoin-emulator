@@ -1,0 +1,29 @@
+diff --git a/WalletWasabi/Blockchain/Keys/KeyManager.cs b/WalletWasabi/Blockchain/Keys/KeyManager.cs
+index 16aaff556..aba758c6b 100644
+--- a/WalletWasabi/Blockchain/Keys/KeyManager.cs
++++ b/WalletWasabi/Blockchain/Keys/KeyManager.cs
+@@ -598,17 +598,17 @@ public class KeyManager
+ 
+ 	public void ToFile(string filePath)
+ 	{
+-		string jsonString = string.Empty;
+-
++		// Write the file under the same lock as the serialization: two threads writing the
++		// wallet at once raced on wallet.json.new (backport of upstream 0681cae4, v2.8.4).
+ 		lock (_criticalStateLock)
+ 		{
+-			jsonString = JsonEncoder.ToReadableString(this, EncodeKeyManager);
+-		}
++			string jsonString = JsonEncoder.ToReadableString(this, EncodeKeyManager);
+ 
+-		IoHelpers.EnsureContainingDirectoryExists(filePath);
++			IoHelpers.EnsureContainingDirectoryExists(filePath);
+ 
+-		SafeIoManager safeIoManager = new(filePath);
+-		safeIoManager.WriteAllText(jsonString, Encoding.UTF8);
++			SafeIoManager safeIoManager = new(filePath);
++			safeIoManager.WriteAllText(jsonString, Encoding.UTF8);
++		}
+ 	}
+ 
+ 	#region _blockchainState
