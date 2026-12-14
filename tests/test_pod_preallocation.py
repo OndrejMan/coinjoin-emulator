@@ -177,3 +177,27 @@ def test_standalone_joinmarket_can_continue_without_watcher_on_quota_denial(clus
     engine.start_engine_infrastructure()
     engine.start_orderbook_watch.assert_called_once()
     assert engine.obwatch_client is None
+
+
+@pytest.mark.parametrize("name", ["btc-node", "irc-server"])
+def test_sysctl_retry_keeps_the_service_referenced_by_joinmarket_wallets(cluster, name):
+    engine = engine_for(cluster, "joinmarket")
+    specs = [engine.btc_node_container(), *engine.engine_containers()]
+    api = cluster.client
+    api.create_namespaced_service.side_effect = [
+        SimpleNamespace(spec=SimpleNamespace(cluster_ip=f"10.0.0.{i}")) for i in range(1, len(specs) + 2)
+    ]
+    cluster.preallocate(specs)
+    wallet = api.create_namespaced_pod.call_args.kwargs["body"]
+    address = next(a["ip"] for a in wallet["spec"]["hostAliases"] if name in a["hostnames"])
+    api.create_namespaced_pod.side_effect = None
+    api.read_namespaced_pod.side_effect = ApiException(status=404)
+    api.read_namespaced_service.side_effect = ApiException(status=404)
+    cluster._wait_for_pod_ip = Mock(side_effect=[StartupError("SysctlForbidden"), "10.1.0.2"])
+    next(spec for spec in specs if spec.name == name).start(cluster)
+    assert cluster._service_aliases[name] == address
+    assert api.create_namespaced_service.call_count == len(specs)
+    api.delete_namespaced_service.assert_not_called()
+    api.read_namespaced_service.assert_not_called()
+    replacement = api.create_namespaced_pod.call_args.kwargs["body"]["spec"]
+    assert "schedulingGates" not in replacement and "securityContext" not in replacement

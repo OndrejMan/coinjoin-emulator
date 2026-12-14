@@ -435,7 +435,7 @@ class KubernetesDriver(Driver):
             ],
         )
         del self._prepared[name]
-        return manifest
+        return manifest, uid
 
     def run(
         self,
@@ -449,9 +449,9 @@ class KubernetesDriver(Driver):
         **kwargs
     ):
         resource = self.resource_name(name)
-        prepared = self._prepared is not None and name in self._prepared
-        if prepared:
-            pod_manifest = self._release(name, image, env, ports, cpu, memory, run_as_user, kwargs)
+        reserved_uid = None
+        if self._prepared is not None and name in self._prepared:
+            pod_manifest, reserved_uid = self._release(name, image, env, ports, cpu, memory, run_as_user, kwargs)
         else:
             pod_manifest = self.build_pod_manifest(
                 name, image, env, ports, cpu, memory, run_as_user,
@@ -465,16 +465,19 @@ class KubernetesDriver(Driver):
             if "SysctlForbidden" not in str(error) or not _strip_reserved_ports_sysctl(pod_manifest):
                 raise
             print(f"[WARNING] kubelet forbade {RESERVED_PORTS_SYSCTL} for pod {resource}; recreating it without it")
-            self._delete(resource)
-            pod_manifest["spec"].pop("schedulingGates", None)
-            prepared = False
+            if reserved_uid:
+                # Other reserved pods already have this Service IP in hostAliases.
+                self._delete_reserved_pod(resource, reserved_uid)
+                pod_manifest["spec"].pop("schedulingGates", None)
+            else:
+                self._delete(resource)
             self._create_pod(resource, pod_manifest)
             pod_ip = self._wait_for_pod_ip(resource)
         except Exception as e:
             print(f"Failed to get pod IP: {e}")
             raise
 
-        service = None if prepared else self._create_service(name, ports)
+        service = None if reserved_uid else self._create_service(name, ports)
         if self.in_cluster:
             return self.service_address(name), dict(ports), None
         port_mapping = {x.target_port: x.node_port for x in service.spec.ports}
@@ -574,14 +577,26 @@ class KubernetesDriver(Driver):
                 pass
         self._wait_until_gone(name)
 
-    def _wait_until_gone(self, name):
+    def _delete_reserved_pod(self, name, uid):
+        try:
+            self.client.delete_namespaced_pod(
+                name=name, namespace=self.namespace, body={"preconditions": {"uid": uid}},
+            )
+        except ApiException as error:
+            if error.status != 404:
+                raise
+        self._wait_until_gone(name, pod_only=True)
+
+    def _wait_until_gone(self, name, *, pod_only=False):
         deadline = time.monotonic() + STOP_WAIT_TIMEOUT_SECONDS
         while time.monotonic() < deadline:
-            if not self._exists(self.client.read_namespaced_pod, name) and not self._exists(
-                self.client.read_namespaced_service, name
+            if not self._exists(self.client.read_namespaced_pod, name) and (
+                pod_only or not self._exists(self.client.read_namespaced_service, name)
             ):
                 return
             sleep(1)
+        if pod_only:
+            raise StartupError(f"Reserved pod {name} is still terminating after {STOP_WAIT_TIMEOUT_SECONDS}s")
         print(f"[WARNING] {name} is still terminating after {STOP_WAIT_TIMEOUT_SECONDS}s")
 
     def _exists(self, read, name):
