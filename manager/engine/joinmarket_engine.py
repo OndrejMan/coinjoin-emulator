@@ -169,6 +169,13 @@ class JoinmarketEngine(EngineBase):
     def joinmarket_container_env(self, rpc_wallet_file):
         return {"JM_RPC_WALLET_FILE": rpc_wallet_file}
 
+    def engine_containers(self):
+        yield self.irc_container()
+        yield self.watcher_container()
+        yield self.wallet_container("joinmarket-distributor", 28183, distributor=True)
+        for idx in range(len(self.scenario.wallets)):
+            yield self.wallet_container(f"jcs-{idx:03}", 28184 + idx)
+
     def irc_container(self):
         return ContainerSpec(
             "irc-server", self.image_ref("irc-server"), env={}, ports={6667: 6667},

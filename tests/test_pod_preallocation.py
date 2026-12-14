@@ -52,7 +52,7 @@ def engine_for(cluster, version="2.6.0"):
     return engine
 
 
-@pytest.mark.parametrize("version,count", [("2.0.3", 6), ("2.6.0", 7), ("latest", 6)])
+@pytest.mark.parametrize("version,count", [("2.0.3", 6), ("2.6.0", 7), ("latest", 6), ("joinmarket", 7)])
 def test_all_pods_precede_first_release_and_only_our_gate_is_removed(cluster, version, count):
     engine = engine_for(cluster, version)
     specs = [engine.btc_node_container(), *engine.engine_containers()]
