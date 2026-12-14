@@ -404,6 +404,13 @@ class KubernetesDriver(Driver):
             print(f"Failed to get pod IP: {e}")
             raise
 
+        service = self._create_service(name, ports)
+        if self.in_cluster:
+            return self.service_address(name), dict(ports), None
+        port_mapping = {x.target_port: x.node_port for x in service.spec.ports}
+        return pod_ip or "", port_mapping, None
+
+    def _create_service(self, name, ports):
         service_manifest = {
             "apiVersion": "v1",
             "kind": "Service",
@@ -429,13 +436,9 @@ class KubernetesDriver(Driver):
         except Exception as e:
             print(f"Failed to create service: {e}")
             raise
-        if resource != name and resp.spec.cluster_ip:
+        if self.resource_name(name) != name and resp.spec.cluster_ip:
             self._service_aliases[name] = resp.spec.cluster_ip
-
-        if self.in_cluster:
-            return self.service_address(name), dict(ports), None
-        port_mapping = {x.target_port: x.node_port for x in resp.spec.ports}
-        return pod_ip or "", port_mapping, None
+        return resp
 
     def _create_pod(self, name, pod_manifest):
         try:
