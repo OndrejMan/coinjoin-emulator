@@ -434,25 +434,41 @@ class KubernetesDriver(Driver):
         actual = dict(kwargs, env=env, ports=ports, cpu=cpu, memory=memory, run_as_user=run_as_user)
         if image != spec.image or any(actual.get(k) != expected.get(k) for k in actual.keys() | expected.keys()):
             raise PodReservationError(f"Launch definition differs from the reserved pod {name}")
-        deadline = time.monotonic() + GATE_TIMEOUT_SECONDS
-        try:
-            self._open_gate(name, uid, index, deadline)
-        except Exception as error:
-            rejected = isinstance(error, ApiException) and 400 <= (error.status or 0) < 500
-            if rejected or not self._confirmed_release(name, uid, deadline):
-                raise PodReservationError(f"Could not release reserved pod {name}: {error}") from error
+        self._release_gate(name, uid, index)
         del self._prepared[name]
         return manifest, uid
 
-    def _confirmed_release(self, name, uid, deadline):
-        """A lost PATCH response can still mean the original pod was released."""
+    def _release_gate(self, name, uid, index):
+        deadline = time.monotonic() + GATE_TIMEOUT_SECONDS
+        for attempt in range(2):
+            try:
+                self._open_gate(name, uid, index, deadline)
+                return
+            except PodReservationError:
+                raise
+            except Exception as error:
+                status = (error.status or 0) if isinstance(error, ApiException) else 0
+                if attempt == 0 and status in (409, 422):
+                    # A different controller can remove an earlier gate.
+                    current = self._gate_index(name, uid, deadline)
+                    if current is not None and current != index:
+                        index = current
+                        continue
+                elif not 400 <= status < 500 and self._gate_index(name, uid, deadline) is None:
+                    # A lost response can still mean the PATCH succeeded.
+                    return
+                raise PodReservationError(f"Could not release reserved pod {name}: {error}") from error
+
+    def _gate_index(self, name, uid, deadline):
         try:
             pod = self.client.read_namespaced_pod(
                 name=self.resource_name(name), namespace=self.namespace, _request_timeout=_gate_timeout(deadline),
             )
         except Exception as error:
             raise PodReservationError(f"Could not confirm release of {name}: {error}") from error
-        return pod.metadata.uid == uid and all(g.name != START_GATE for g in pod.spec.scheduling_gates or [])
+        if pod.metadata.uid != uid:
+            raise PodReservationError(f"Reserved pod {name} was replaced")
+        return next((i for i, gate in enumerate(pod.spec.scheduling_gates or []) if gate.name == START_GATE), None)
 
     def _open_gate(self, name, uid, index, deadline):
         # A concurrent deletion/replacement must never open somebody else's gate.

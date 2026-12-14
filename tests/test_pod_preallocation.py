@@ -217,7 +217,7 @@ def test_failed_reservation_is_not_a_wallet_retry(cluster, version, failure):
     specs = [engine.btc_node_container(), *engine.engine_containers()]
     cluster.preallocate(specs)
     if failure == "patch":
-        cluster.client.patch_namespaced_pod.side_effect = ApiException(status=422)
+        cluster.client.patch_namespaced_pod.side_effect = ApiException(status=403)
     else:
         engine.args.image_prefix = "changed/"
     engine.stop_client = Mock()
@@ -228,6 +228,38 @@ def test_failed_reservation_is_not_a_wallet_retry(cluster, version, failure):
     assert cluster.client.create_namespaced_pod.call_count == len(specs)
     assert cluster.client.patch_namespaced_pod.call_count == (failure == "patch")
     cluster.client.read_namespaced_pod.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [409, 422])
+@pytest.mark.parametrize("state", ["shifted", "unchanged", "missing", "replaced", "second_conflict"])
+def test_refresh_gate_index_only_on_confirmed_shift(cluster, status, state):
+    spec = engine_for(cluster).btc_node_container()
+    cluster.preallocate([spec])
+    api = cluster.client
+    gate = SimpleNamespace(name=START_GATE)
+    other = SimpleNamespace(name="another.invalid/wait")
+    gates = {"unchanged": [other, gate], "missing": [other]}.get(state, [gate, other])
+    uid = "replacement" if state == "replaced" else cluster.resource_name(spec.name) + "-uid"
+    api.read_namespaced_pod.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(uid=uid), spec=SimpleNamespace(scheduling_gates=gates),
+    )
+    conflict = ApiException(status=status)
+    api.patch_namespaced_pod.side_effect = [conflict, conflict if state == "second_conflict" else None]
+    if state == "shifted":
+        spec.start(cluster)
+    else:
+        with pytest.raises(StartupError):
+            spec.start(cluster)
+        assert spec.name in cluster._prepared
+    api.read_namespaced_pod.assert_called_once()
+    patches = api.patch_namespaced_pod.call_args_list
+    assert len(patches) == (2 if state in ("shifted", "second_conflict") else 1)
+    if len(patches) == 2:
+        assert patches[1].kwargs["body"] == [
+            {"op": "test", "path": "/metadata/uid", "value": uid},
+            {"op": "test", "path": "/spec/schedulingGates/0/name", "value": START_GATE},
+            {"op": "remove", "path": "/spec/schedulingGates/0"},
+        ]
 
 
 @pytest.mark.parametrize("uid, gated, released", [("same", False, True), ("other", False, False), ("same", True, False)])
