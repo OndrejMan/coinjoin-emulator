@@ -579,6 +579,27 @@ def test_an_api_server_that_forbids_the_sysctl_gets_a_pod_without_it() -> None:
     assert "securityContext" not in created_manifests[1]["spec"]
 
 
+@pytest.mark.parametrize(
+    "second_error,expected",
+    [("forbidden sysctl", ApiException), ("exceeded quota: requests.cpu", KubernetesResourceQuotaError)],
+)
+def test_sysctl_fallback_stops_after_the_second_request(second_error, expected) -> None:
+    instance = driver(in_cluster=True)
+    first = ApiException(status=403, reason="forbidden sysctl")
+    second = ApiException(status=403, reason=second_error)
+    create = instance.client.create_namespaced_pod
+    create.side_effect = [first, second, AssertionError("unexpected third request")]
+
+    # The retry limit must hold even if the helper keeps reporting a change.
+    with patch("manager.driver.kubernetes._strip_reserved_ports_sysctl", return_value=True) as strip:
+        with pytest.raises(expected) as caught:
+            instance.run("btc-node", "node:latest", ports={}, cpu=1.0, memory=512)
+
+    assert caught.value is second or caught.value.__cause__ is second
+    assert create.call_count == 2
+    strip.assert_called_once()
+
+
 def test_kubelet_sysctl_rejection_recreates_the_pod_without_it() -> None:
     instance = driver(in_cluster=True)
     created_manifests = []

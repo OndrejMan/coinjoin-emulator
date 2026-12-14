@@ -448,15 +448,17 @@ class KubernetesDriver(Driver):
             ) from error
 
     def _create_pod(self, name, pod_manifest):
-        try:
-            self.client.create_namespaced_pod(body=pod_manifest, namespace=self.namespace)
-            return
-        except ApiException as error:
-            self._check_quota(error, "pod", name)
-            if not _is_sysctl_rejection(error) or not _strip_reserved_ports_sysctl(pod_manifest):
-                raise
-            print(f"[WARNING] API server rejected {RESERVED_PORTS_SYSCTL} for pod {name}; starting it without it")
-        self.client.create_namespaced_pod(body=pod_manifest, namespace=self.namespace)
+        for attempt in range(2):
+            try:
+                self.client.create_namespaced_pod(body=pod_manifest, namespace=self.namespace)
+                return
+            except ApiException as error:
+                self._check_quota(error, "pod", name)
+                if attempt == 1 or not _is_sysctl_rejection(error):
+                    raise
+                if not _strip_reserved_ports_sysctl(pod_manifest):
+                    raise
+                print(f"[WARNING] API server rejected {RESERVED_PORTS_SYSCTL} for pod {name}; starting it without it")
 
     def _wait_for_pod_ip(self, name):
         """Wait for a scheduled pod's IP, giving up on a terminal pod or a deadline."""
