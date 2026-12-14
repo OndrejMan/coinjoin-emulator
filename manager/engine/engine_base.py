@@ -7,13 +7,15 @@ import os
 import random
 import shutil
 import time
+from threading import Event, Lock
 from time import sleep
 from zoneinfo import ZoneInfo
 
 from manager.btc_node import BtcNode
+from manager.driver import ContainerSpec
 from manager.engine.base.manifest import write_producer_label_manifest
 from manager.engine.configuration import FundConfig, ScenarioConfig, WalletConfig
-from manager.exceptions import RpcError
+from manager.exceptions import KubernetesResourceQuotaError, RpcError, StartupQuotaError
 from manager.run_log import RunLog
 from manager.run_timezone import DEFAULT_RUN_TIMEZONE
 
@@ -53,6 +55,8 @@ def _has_fidelity_bond(wallet):
 
 
 class EngineBase:
+    _wallet_start_cancelled: Event | None = None
+
     def __init__(self, args, driver, log_src_path):
         self.args = args
         self.driver = driver
@@ -151,7 +155,11 @@ class EngineBase:
         self.start_engine_infrastructure()
         self.start_distributor()
 
-    def start_btc_node(self):
+    def engine_containers(self):
+        """Yield the services and wallets in dependency order, without starting them."""
+        raise NotImplementedError
+
+    def btc_node_container(self):
         node_volumes = None
         # bitcoind creates <datadir>/regtest with mode 0700, so the image's own
         # user would leave a shared datadir unreadable for whoever runs the
@@ -168,7 +176,7 @@ class EngineBase:
         if initial_block_count:
             btc_node_env["COINJOIN_INITIAL_BLOCK_COUNT"] = initial_block_count
 
-        btc_node_ip, btc_node_ports, route = self.driver.run(
+        return ContainerSpec(
             "btc-node",
             self.image_ref("btc-node"),
             ports={18443: 18443, 18444: 18444},
@@ -182,6 +190,8 @@ class EngineBase:
             run_as_group=storage_gid,
         )
 
+    def start_btc_node(self):
+        btc_node_ip, btc_node_ports, route = self.btc_node_container().start(self.driver)
         print(btc_node_ip, btc_node_ports)
         node_host, node_port = self.service_endpoint(btc_node_ip, 18443, btc_node_ports, route)
         self.node = BtcNode(
@@ -209,6 +219,37 @@ class EngineBase:
     def stop_client(self, idx: int):
         raise NotImplementedError
 
+    def _needs_quota_readmission(self, error):
+        """Only a preallocated run can hand a quota refusal back to the conductor."""
+        return isinstance(error, KubernetesResourceQuotaError) and getattr(self.args, "preallocate_pods", False)
+
+    def _start_wallet_batch(self, pool, wallets):
+        if not getattr(self.args, "preallocate_pods", False):
+            return pool.starmap(self.start_client, wallets)
+
+        # starmap drains the queue before it reports an exception. Let in-flight
+        # calls finish, skip unstarted wallets and propagate the first failure.
+        first_failure = Lock()
+        cancelled = Event()
+
+        def start(idx, wallet):
+            if cancelled.is_set():
+                return None
+            try:
+                return self.start_client(idx, wallet)
+            except Exception:
+                with first_failure:
+                    if cancelled.is_set():
+                        return None
+                    cancelled.set()
+                raise
+
+        self._wallet_start_cancelled = cancelled
+        try:
+            return pool.starmap(start, wallets)
+        finally:
+            self._wallet_start_cancelled = None
+
     def _start_classified_wallets(self, pool, wallet_list, fb_batch_size=5, fb_batch_delay=15):
         """
         Start a list of (idx, wallet) tuples with smart batching:
@@ -231,7 +272,7 @@ class EngineBase:
 
         # Start regular wallets in parallel (fast)
         if regular_wallets:
-            regular_clients = pool.starmap(self.start_client, regular_wallets)
+            regular_clients = self._start_wallet_batch(pool, regular_wallets)
             for (idx, _), client in zip(regular_wallets, regular_clients):
                 results[idx] = client
 
@@ -241,7 +282,7 @@ class EngineBase:
                 batch_end = min(batch_start + fb_batch_size, len(fb_wallets))
                 batch = fb_wallets[batch_start:batch_end]
 
-                batch_clients = pool.starmap(self.start_client, batch)
+                batch_clients = self._start_wallet_batch(pool, batch)
                 for (idx, _), client in zip(batch, batch_clients):
                     results[idx] = client
 
@@ -635,9 +676,14 @@ class EngineBase:
         if not getattr(self.args, "no_logs", False):
             self.ensure_log_run_path_available()
         self.prepare_images()
-        self.start_infrastructure()
-        self.fund_distributor(5000)
-        self.start_clients(self.scenario.wallets)
+        try:
+            if getattr(self.args, "preallocate_pods", False):
+                self.driver.preallocate([self.btc_node_container(), *self.engine_containers()])
+            self.start_infrastructure()
+            self.fund_distributor(5000)
+            self.start_clients(self.scenario.wallets)
+        except KubernetesResourceQuotaError as error:
+            raise StartupQuotaError(str(error)) from error
         self.validate_clients()
         time.sleep(60)
         self.prepare_invoices(self.scenario.wallets)

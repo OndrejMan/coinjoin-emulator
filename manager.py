@@ -3,6 +3,7 @@ import os
 import re
 import signal
 import sys
+import uuid
 from traceback import print_exception
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -17,6 +18,7 @@ from manager.engine.wasabi_engine import (
     DEFAULT_ROUND_STALL_TIMEOUT,
     WasabiEngine,
 )
+from manager.exceptions import StartupError, StartupQuotaError
 from manager.run_log import RunLog
 from manager.run_timezone import DEFAULT_RUN_TIMEZONE
 
@@ -54,21 +56,26 @@ def run_id(value: str) -> str:
     return value
 
 
-def write_controller_marker(path: str) -> None:
+def write_controller_marker(path: str, message: str = "done") -> None:
     if not path:
         return
     marker = os.path.abspath(path)
     os.makedirs(os.path.dirname(marker), exist_ok=True)
-    with open(marker, "w", encoding="utf-8") as stream:
-        stream.write("done\n")
+    # The uploader watches for the file. It must not read an empty marker.
+    with open(marker + ".tmp", "w", encoding="utf-8") as stream:
+        stream.write(message + "\n")
+    os.replace(marker + ".tmp", marker)
 
 
-def finalize_controller_marker(exit_code: int) -> int:
+def finalize_controller_marker(exit_code: int, *, quota_wait: bool = False) -> int:
     done_marker = getattr(args, "controller_done_marker", "")
     failed_marker = getattr(args, "controller_failed_marker", "")
     marker = done_marker if exit_code == 0 else failed_marker
     try:
-        write_controller_marker(marker)
+        if quota_wait:
+            write_controller_marker(marker, f"startup-quota-v1:{uuid.uuid4().hex}")
+        else:
+            write_controller_marker(marker)
     except OSError as error:
         print(f"- failed to write controller marker {marker}: {error}", file=sys.stderr, flush=True)
         if exit_code == 0:
@@ -105,9 +112,23 @@ def run():
 
 
 def run_engine(engine, driver, args):
+    if getattr(args, "preallocate_pods", False):
+        # Even diagnostics and cleanup can touch a namespace. Validate the scope first.
+        try:
+            driver.validate_preallocation()
+        except (StartupError, ValueError) as error:
+            print(f"Invalid pod preallocation: {error}", file=sys.stderr, flush=True)
+            return finalize_controller_marker(1)
+
     exit_code = 0
+    quota_wait = False
     try:
         engine.run()
+    except StartupQuotaError as error:
+        quota_wait = getattr(args, "preallocate_pods", False)
+        print(f"Terminating exception: {error}", file=sys.stderr, flush=True)
+        print_exception(error)
+        exit_code = 1
     except KeyboardInterrupt:
         print()
         print("KeyboardInterrupt received", flush=True)
@@ -122,15 +143,31 @@ def run_engine(engine, driver, args):
         print_exception(e)
         exit_code = 1
 
-    if exit_code:
-        try:
-            engine.report_infrastructure_state()
-        except Exception as e:  # pylint: disable=broad-exception-caught
-            print(f"- could not report infrastructure state: {e}", file=sys.stderr, flush=True)
+    if quota_wait:
+        # A partial startup has no rounds. In particular do not query or
+        # download from gated Bitcoin/Wasabi pods that have never run.
+        cleanup_step("release startup resources", lambda: driver.cleanup(args.image_prefix))
+    else:
+        if exit_code:
+            try:
+                engine.report_infrastructure_state()
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                print(f"- could not report infrastructure state: {e}", file=sys.stderr, flush=True)
+        if cleanup(engine, driver, args):
+            exit_code = 1
 
-    if cleanup(engine, driver, args):
-        exit_code = 1
-    return finalize_controller_marker(exit_code)
+    if quota_wait or (exit_code and getattr(args, "preallocate_pods", False) and engine.node is None):
+        if engine.run_log is not None and not args.no_logs:
+            cleanup_step("store startup log", lambda: store_startup_log(engine))
+    return finalize_controller_marker(exit_code, quota_wait=quota_wait)
+
+
+def store_startup_log(engine):
+    path = engine.log_run_path()
+    if os.path.exists(os.path.join(path, "coinjoin_emulator_data")):
+        return
+    os.makedirs(path, exist_ok=True)
+    engine.run_log.copy_to(os.path.join(path, "startup.log"))
 
 
 def download_btc_data(node, driver, dest_path, download_path):
@@ -341,6 +378,11 @@ def build_parser():
         default="",
         help="Write this marker when the emulation or artifact collection fails.",
     )
+    run_subparser.add_argument(
+        "--preallocate-pods", action="store_true",
+        default=os.getenv("COINJOIN_K8S_PREALLOCATE") == "1",
+        help="Create all Kubernetes pods with scheduling gates before starting the first service.",
+    )
     add_run_timeouts(run_subparser)
     run_subparser.add_argument("--proxy", type=str, default="")
     run_subparser.add_argument("--namespace", type=str, default="coinjoin")
@@ -370,6 +412,10 @@ def build_parser():
 if __name__ == "__main__":
     parser = build_parser()
     args = parser.parse_args()
+
+    if getattr(args, "preallocate_pods", False) and args.driver != "kubernetes":
+        print("Pod preallocation requires --driver kubernetes", file=sys.stderr, flush=True)
+        sys.exit(finalize_controller_marker(1))
 
     if args.command == "genscen":
         manager.commands.genscen.handler(args)

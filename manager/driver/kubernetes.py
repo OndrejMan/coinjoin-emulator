@@ -18,10 +18,14 @@ from kubernetes import client, config
 from kubernetes.client.exceptions import ApiException
 from kubernetes.stream import stream
 
-from manager.exceptions import KubernetesResourceQuotaError, StartupError
+from manager.exceptions import KubernetesResourceQuotaError, PodReservationError, StartupError
 
-from . import RESERVED_PORT_RANGE, RESERVED_PORTS_SYSCTL, Driver
+from . import RESERVED_PORT_RANGE, RESERVED_PORTS_SYSCTL, ContainerSpec, Driver
+from .kubernetes_requests import create_reserved
 
+START_GATE = "coinjoin.io/await-start"
+GATE_TIMEOUT_SECONDS = 30
+GATE_REQUEST_SECONDS = 10
 POD_IP_WAIT_TIMEOUT_SECONDS = int(os.environ.get("COINJOIN_K8S_POD_IP_TIMEOUT", "1800"))
 DOWNLOAD_TIMEOUT_SECONDS = int(os.environ.get("COINJOIN_K8S_DOWNLOAD_TIMEOUT", "1800"))
 UPLOAD_TIMEOUT_SECONDS = int(os.environ.get("COINJOIN_K8S_UPLOAD_TIMEOUT", "120"))
@@ -96,6 +100,14 @@ MAX_RESOURCE_NAME_LENGTH = 63
 RUN_SUFFIX_LENGTH = 16
 
 
+def _gate_timeout(deadline):
+    """Leave time for a confirming read if the PATCH response is lost."""
+    remaining = min(GATE_REQUEST_SECONDS, deadline - time.monotonic())
+    if remaining <= 0:
+        raise PodReservationError("Scheduling gate deadline expired")
+    return remaining / 3, 2 * remaining / 3
+
+
 def _strip_reserved_ports_sysctl(pod_manifest):
     """Remove the reserved-port sysctl when the API server does not allow it."""
     spec = pod_manifest.get("spec") or {}
@@ -157,6 +169,9 @@ def _format_pod_status(status):
 
 
 class KubernetesDriver(Driver):
+    _prepared: dict[str, tuple[ContainerSpec, dict, int]] | None = None
+    _preallocation_uid: str | None = None
+
     def __init__(self, namespace="coinjoin", reuse_namespace=False, pull_secret_path=None, in_cluster=False,
                  run_id=None):
 
@@ -182,6 +197,8 @@ class KubernetesDriver(Driver):
         self.in_cluster = in_cluster
         self.run_id = run_id
         self._service_aliases = {}
+        self._pod_uids: dict[str, str] = {}
+        self._service_uids: dict[str, str] = {}
 
     def _create_image_pull_secret(self):
         secret_name = "regcred"
@@ -301,6 +318,8 @@ class KubernetesDriver(Driver):
         selector = f"{MANAGED_BY_LABEL}={MANAGED_BY_VALUE}"
         if self.run_id:
             selector += f",{RUN_ID_LABEL}={self.run_id}"
+        if self._preallocation_uid and (owner := os.environ.get(OWNER_ENV, "").strip()):
+            selector += f",{OWNER_LABEL}={owner}"
         return selector
 
     def build_pod_manifest(self, name, image, env, ports, cpu, memory,
@@ -370,6 +389,103 @@ class KubernetesDriver(Driver):
             },
         }
 
+    def service_address(self, name):
+        return f"{self.resource_name(name)}.{self.namespace}.svc.cluster.local"
+
+    def validate_preallocation(self):
+        owner = self.owner_reference()
+        if not (self.reuse_namespace and self.run_id and owner):
+            raise StartupError("Pod preallocation requires a run-scoped in-cluster controller")
+        self._preallocation_uid = owner["uid"]
+
+    def preallocate(self, containers: list[ContainerSpec]) -> None:
+        """Create the real pods under quota, without scheduling any component.
+
+        The manager owns cleanup, including partial batches. Never release a
+        gate before *all* creates succeeded. No placeholder pod or swap.
+        """
+        self.validate_preallocation()
+        if self._prepared is not None or len({c.name for c in containers}) != len(containers):
+            raise StartupError("Duplicate pod reservation")
+        self._prepared = {}
+        for spec in containers:
+            self._reserve(spec)
+        print(f"[quota] Prepared all {len(containers)} gated emulator pods", flush=True)
+
+    def _reserve(self, spec):
+        assert self._prepared is not None
+        manifest = self._manifest(spec)
+        manifest["spec"]["schedulingGates"] = [{"name": START_GATE}]
+        pod = self._create_pod(self.resource_name(spec.name), manifest)
+        gates = [g.name for g in (pod.spec.scheduling_gates or [])]
+        if START_GATE not in gates:
+            raise StartupError(f"Kubernetes did not retain the scheduling gate for {spec.name}")
+        self._prepared[spec.name] = (spec, manifest, gates.index(START_GATE))
+        self._create_service(spec.name, spec.options["ports"])
+
+    def _manifest(self, spec):
+        opts = spec.options
+        return self.build_pod_manifest(
+            spec.name, spec.image, opts.get("env"), opts.get("ports"), opts.get("cpu"), opts.get("memory"),
+            opts.get("run_as_user"), opts.get("volumes"), opts.get("command"), opts.get("run_as_group"),
+        )
+
+    def _release(self, name, image, env, ports, cpu, memory, run_as_user, kwargs):
+        assert self._prepared is not None
+        spec, manifest, index = self._prepared[name]
+        expected = dict(spec.options)
+        actual = dict(kwargs, env=env, ports=ports, cpu=cpu, memory=memory, run_as_user=run_as_user)
+        if image != spec.image or any(actual.get(k) != expected.get(k) for k in actual.keys() | expected.keys()):
+            raise PodReservationError(f"Launch definition differs from the reserved pod {name}")
+        self._release_gate(name, self._pod_uids[self.resource_name(name)], index)
+        del self._prepared[name]
+        return manifest
+
+    def _release_gate(self, name, uid, index):
+        deadline = time.monotonic() + GATE_TIMEOUT_SECONDS
+        for attempt in range(2):
+            try:
+                self._open_gate(name, uid, index, deadline)
+                return
+            except PodReservationError:
+                raise
+            except Exception as error:
+                status = (error.status or 0) if isinstance(error, ApiException) else 0
+                if attempt == 0 and status in (409, 422):
+                    # A different controller can remove an earlier gate.
+                    current = self._gate_index(name, uid, deadline)
+                    if current is not None and current != index:
+                        index = current
+                        continue
+                elif not 400 <= status < 500 and self._gate_index(name, uid, deadline) is None:
+                    # A lost response can still mean the PATCH succeeded.
+                    return
+                raise PodReservationError(f"Could not release reserved pod {name}: {error}") from error
+
+    def _gate_index(self, name, uid, deadline):
+        try:
+            pod = self.client.read_namespaced_pod(
+                name=self.resource_name(name), namespace=self.namespace, _request_timeout=_gate_timeout(deadline),
+            )
+        except Exception as error:
+            raise PodReservationError(f"Could not confirm release of {name}: {error}") from error
+        if pod.metadata.uid != uid:
+            raise PodReservationError(f"Reserved pod {name} was replaced")
+        return next((i for i, gate in enumerate(pod.spec.scheduling_gates or []) if gate.name == START_GATE), None)
+
+    def _open_gate(self, name, uid, index, deadline):
+        # A concurrent deletion/replacement must never open somebody else's gate.
+        path = f"/spec/schedulingGates/{index}"
+        self.client.patch_namespaced_pod(
+            name=self.resource_name(name), namespace=self.namespace,
+            _request_timeout=_gate_timeout(deadline),
+            body=[
+                {"op": "test", "path": "/metadata/uid", "value": uid},
+                {"op": "test", "path": path + "/name", "value": START_GATE},
+                {"op": "remove", "path": path},
+            ],
+        )
+
     def run(
         self,
         name,
@@ -381,12 +497,16 @@ class KubernetesDriver(Driver):
         run_as_user=None,
         **kwargs
     ):
-        pod_manifest = self.build_pod_manifest(
-            name, image, env, ports, cpu, memory, run_as_user,
-            kwargs.get("volumes"), kwargs.get("command"), kwargs.get("run_as_group"),
-        )
         resource = self.resource_name(name)
-        self._create_pod(resource, pod_manifest)
+        prepared = self._prepared is not None and name in self._prepared
+        if prepared:
+            pod_manifest = self._release(name, image, env, ports, cpu, memory, run_as_user, kwargs)
+        else:
+            pod_manifest = self.build_pod_manifest(
+                name, image, env, ports, cpu, memory, run_as_user,
+                kwargs.get("volumes"), kwargs.get("command"), kwargs.get("run_as_group"),
+            )
+            self._create_pod(resource, pod_manifest)
 
         try:
             pod_ip = self._wait_for_pod_ip(resource)
@@ -394,13 +514,30 @@ class KubernetesDriver(Driver):
             if "SysctlForbidden" not in str(error) or not _strip_reserved_ports_sysctl(pod_manifest):
                 raise
             print(f"[WARNING] kubelet forbade {RESERVED_PORTS_SYSCTL} for pod {resource}; recreating it without it")
-            self._delete(resource)
+            if self._prepared is not None:
+                # Other reserved pods already have this Service IP in hostAliases.
+                self._delete_reserved(resource, pod_only=True)
+                pod_manifest["spec"].pop("schedulingGates", None)
+            else:
+                self._delete(resource)
             self._create_pod(resource, pod_manifest)
             pod_ip = self._wait_for_pod_ip(resource)
         except Exception as e:
             print(f"Failed to get pod IP: {e}")
             raise
 
+        service = None if prepared else self._create_service(name, ports)
+        if self.in_cluster:
+            return self.service_address(name), dict(ports), None
+        port_mapping = {x.target_port: x.node_port for x in service.spec.ports}
+        return pod_ip or "", port_mapping, None
+
+    def _create(self, create, manifest):
+        if self._prepared is not None:
+            return create_reserved(create, body=manifest, namespace=self.namespace)
+        return create(body=manifest, namespace=self.namespace)
+
+    def _create_service(self, name, ports):
         service_manifest = {
             "apiVersion": "v1",
             "kind": "Service",
@@ -420,47 +557,51 @@ class KubernetesDriver(Driver):
             },
         }
         try:
-            resp = self.client.create_namespaced_service(
-                body=service_manifest, namespace=self.namespace
-            )
-        except Exception as e:
-            print(f"Failed to create service: {e}")
+            resp = self._create(self.client.create_namespaced_service, service_manifest)
+        except ApiException as error:
+            self._check_quota(error, "service", self.resource_name(name))
             raise
-        if resource != name and resp.spec.cluster_ip:
+        if self._prepared is not None:
+            if not resp.metadata.uid:
+                raise PodReservationError(f"Missing UID for Service {name}")
+            self._service_uids[self.resource_name(name)] = resp.metadata.uid
+        if self.resource_name(name) != name and resp.spec.cluster_ip:
             self._service_aliases[name] = resp.spec.cluster_ip
+        return resp
 
-        if self.in_cluster:
-            # For in-cluster: return service DNS name, original port mapping, no route
-            port_mapping = {target_port: container_port for target_port, container_port in ports.items()}
-            service_dns_name = f"{resource}.{self.namespace}.svc.cluster.local"
-            return service_dns_name, port_mapping, None
-        else:
-            # For external: return pod IP, node port mapping, no route (existing behavior)
-            port_mapping = dict(
-                map(lambda x: (x.target_port, x.node_port), resp.spec.ports)
-            )
-            return pod_ip or "", port_mapping, None
+    def _check_quota(self, error, kind, name):
+        details = str(getattr(error, "body", "") or error)
+        if error.status == 403 and "exceeded quota" in details.lower():
+            raise KubernetesResourceQuotaError(
+                f"Kubernetes quota rejected {kind} {name} in namespace {self.namespace}: {details}"
+            ) from error
 
     def _create_pod(self, name, pod_manifest):
-        try:
-            self.client.create_namespaced_pod(body=pod_manifest, namespace=self.namespace)
-            return
-        except ApiException as error:
-            details = str(getattr(error, "body", "") or error)
-            if error.status == 403 and "exceeded quota" in details.lower():
-                raise KubernetesResourceQuotaError(
-                    f"Kubernetes quota rejected pod {name} in namespace {self.namespace}: {details}"
-                ) from error
-            if not _is_sysctl_rejection(error) or not _strip_reserved_ports_sysctl(pod_manifest):
-                raise
-            print(f"[WARNING] API server rejected {RESERVED_PORTS_SYSCTL} for pod {name}; starting it without it")
-        self.client.create_namespaced_pod(body=pod_manifest, namespace=self.namespace)
+        for attempt in range(2):
+            try:
+                pod = self._create(self.client.create_namespaced_pod, pod_manifest)
+                break
+            except ApiException as error:
+                self._check_quota(error, "pod", name)
+                if attempt == 1 or not _is_sysctl_rejection(error):
+                    raise
+                if not _strip_reserved_ports_sysctl(pod_manifest):
+                    raise
+                print(f"[WARNING] API server rejected {RESERVED_PORTS_SYSCTL} for pod {name}; starting it without it")
+        if self._prepared is not None:
+            if not pod.metadata.uid:
+                raise PodReservationError(f"Missing UID for pod {name}")
+            self._pod_uids[name] = pod.metadata.uid
+        return pod
 
     def _wait_for_pod_ip(self, name):
         """Wait for a scheduled pod's IP, giving up on a terminal pod or a deadline."""
         deadline = time.monotonic() + POD_IP_WAIT_TIMEOUT_SECONDS
         while True:
-            status = self.client.read_namespaced_pod_status(name=name, namespace=self.namespace).status
+            pod = self.client.read_namespaced_pod_status(name=name, namespace=self.namespace)
+            if self._prepared is not None and pod.metadata.uid != self._pod_uids[name]:
+                raise PodReservationError(f"Reserved pod {name} was replaced while waiting for its IP")
+            status = pod.status
             if status.pod_ip:
                 return status.pod_ip
             if status.phase in {"Failed", "Succeeded"}:
@@ -479,7 +620,13 @@ class KubernetesDriver(Driver):
             sleep(1)
 
     def stop(self, name):
-        self._delete(self.resource_name(name))
+        resource = self.resource_name(name)
+        if self._prepared is None:
+            self._delete(resource)
+            return
+        self._delete_reserved(resource)
+        self._prepared.pop(name, None)
+        self._service_aliases.pop(name, None)
 
     def _delete(self, name):
         """Delete the pod and service and return once the name can be reused.
@@ -499,14 +646,32 @@ class KubernetesDriver(Driver):
                 pass
         self._wait_until_gone(name)
 
-    def _wait_until_gone(self, name):
+    def _delete_by_uid(self, delete, name, uid):
+        try:
+            delete(name=name, namespace=self.namespace, body={"preconditions": {"uid": uid}})
+        except ApiException as error:
+            if error.status != 404:
+                raise
+
+    def _delete_reserved(self, name, *, pod_only=False):
+        try:
+            self._delete_by_uid(self.client.delete_namespaced_pod, name, self._pod_uids[name])
+            if not pod_only:
+                self._delete_by_uid(self.client.delete_namespaced_service, name, self._service_uids[name])
+            self._wait_until_gone(name, pod_only=pod_only)
+        except Exception as error:
+            raise PodReservationError(f"Could not remove reservation for {name}: {error}") from error
+
+    def _wait_until_gone(self, name, *, pod_only=False):
         deadline = time.monotonic() + STOP_WAIT_TIMEOUT_SECONDS
         while time.monotonic() < deadline:
-            if not self._exists(self.client.read_namespaced_pod, name) and not self._exists(
-                self.client.read_namespaced_service, name
+            if not self._exists(self.client.read_namespaced_pod, name) and (
+                pod_only or not self._exists(self.client.read_namespaced_service, name)
             ):
                 return
             sleep(1)
+        if self._prepared is not None:
+            raise TimeoutError(f"{name} is still terminating after {STOP_WAIT_TIMEOUT_SECONDS}s")
         print(f"[WARNING] {name} is still terminating after {STOP_WAIT_TIMEOUT_SECONDS}s")
 
     def _exists(self, read, name):
@@ -752,6 +917,15 @@ class KubernetesDriver(Driver):
             raise RuntimeError(f"{action} failed" + (f": {stderr}" if stderr else ""))
 
 
+    def _cleanup_targets(self, items):
+        for item in items:
+            meta = item.metadata
+            if not self._preallocation_uid:
+                yield meta.name, {}
+            elif meta.uid and any(ref.uid == self._preallocation_uid for ref in meta.owner_references or []):
+                # The name can be reused between the list and the delete.
+                yield meta.name, {"body": {"preconditions": {"uid": meta.uid}}}
+
     def cleanup(self, image_prefix=""):
         # without this, the cleaunup fails because of open websocket channel from log gathering
         # but when the fresh client is created, the log gathering fails...
@@ -769,21 +943,21 @@ class KubernetesDriver(Driver):
             print("Cleanup failed")
             return
 
-        for pod in pods.items:
+        for name, options in self._cleanup_targets(pods.items):
             try:
-                print(f"Deleting pod {pod.metadata.name}")
-                self.client.delete_namespaced_pod(name=pod.metadata.name, namespace=self._namespace)
-                print(f"Deleted pod {pod.metadata.name}")
+                print(f"Deleting pod {name}")
+                self.client.delete_namespaced_pod(name=name, namespace=self._namespace, **options)
+                print(f"Deleted pod {name}")
             except ApiException as e:
-                print(f"Failed to delete pod {pod.metadata.name}: {e}")
+                print(f"Failed to delete pod {name}: {e}")
         services = self.client.list_namespaced_service(namespace=self._namespace, label_selector=managed)
-        for service in services.items:
+        for name, options in self._cleanup_targets(services.items):
             try:
-                print("Deleting service", service.metadata.name)
-                self.client.delete_namespaced_service(name=service.metadata.name, namespace=self._namespace)
-                print("Deleted service", service.metadata.name)
+                print("Deleting service", name)
+                self.client.delete_namespaced_service(name=name, namespace=self._namespace, **options)
+                print("Deleted service", name)
             except ApiException as e:
-                print(f"Failed to delete service {service.metadata.name}: {e}")
+                print(f"Failed to delete service {name}: {e}")
 
         if not self.reuse_namespace:
             try:

@@ -11,6 +11,7 @@ from typing import cast
 
 import backoff
 
+from manager.driver import ContainerSpec
 from manager.engine.base.manifest import ProducerLabelEvidence
 from manager.engine.configuration import JoinMarketConfig, JoinMarketRole, ScenarioConfig, WalletConfig
 from manager.engine.engine_base import EngineBase
@@ -27,6 +28,7 @@ from manager.engine.joinmarket.round_confirmation import (
 )
 from manager.engine.joinmarket.round_event_record import RoundEvent, RoundEventRecord
 from manager.engine.postmix_spends import PostmixSpendSchedule
+from manager.exceptions import PodReservationError
 from manager.wasabi_clients.joinmarket_clients.joinmarket_client_base import JoinMarketClientServer
 from manager.wasabi_clients.joinmarket_clients.joinmarket_clients import OrderbookWatchClient
 
@@ -168,6 +170,35 @@ class JoinmarketEngine(EngineBase):
     def joinmarket_container_env(self, rpc_wallet_file):
         return {"JM_RPC_WALLET_FILE": rpc_wallet_file}
 
+    def engine_containers(self):
+        yield self.irc_container()
+        yield self.watcher_container()
+        yield self.wallet_container("joinmarket-distributor", 28183, distributor=True)
+        for idx in range(len(self.scenario.wallets)):
+            yield self.wallet_container(f"jcs-{idx:03}", 28184 + idx)
+
+    def irc_container(self):
+        return ContainerSpec(
+            "irc-server", self.image_ref("irc-server"), env={}, ports={6667: 6667},
+            cpu=0.25, memory=256, service_account="irc-server", run_as_user=10000,
+        )
+
+    def watcher_container(self):
+        return ContainerSpec(
+            "joinmarket-obwatch", self.image_ref("joinmarket-client-server"),
+            env={"MODE": "obwatch"}, ports={62601: 62601}, cpu=0.25, memory=256,
+            service_account="joinmarket", run_as_user=1000, run_as_group=1000, proxy=self.args.proxy,
+        )
+
+    def wallet_container(self, name, port, *, distributor=False):
+        return ContainerSpec(
+            name, self.image_ref("joinmarket-client-server"),
+            env=self.joinmarket_container_env(self.core_wallet_name(name)), ports={28183: port},
+            cpu=1 if distributor else 0.05, memory=1024 if distributor else 64,
+            service_account="joinmarket",
+            **({} if distributor else {"run_as_user": 1000, "run_as_group": 1000, "proxy": self.args.proxy}),
+        )
+
     def validate_clients(self):
         super().validate_clients()
         roles = {getattr(client, "type", "") for client in self.clients}
@@ -200,6 +231,8 @@ class JoinmarketEngine(EngineBase):
             self.start_orderbook_watch()
             print("- started orderbook watcher")
         except Exception as e:
+            if isinstance(e, PodReservationError) or self._needs_quota_readmission(e):
+                raise
             print(f"- could not start orderbook watcher ({e})")
 
 
@@ -207,42 +240,14 @@ class JoinmarketEngine(EngineBase):
         return [*super().infrastructure_names(), "irc-server", "joinmarket-distributor"]
 
     def start_irc_server(self):
-        # TODO: When the container fails to start, the exception is not thrown and it is not recognized.
-        name = "irc-server"
-
-        try:
-            ip, manager_ports, _ = self.driver.run(
-                name,
-                self.image_ref("irc-server"),
-                env={},  # Add any necessary environment variables
-                ports={6667: 6667},
-                cpu=0.25,
-                memory=256,
-                service_account="irc-server",
-                run_as_user=10000,
-            )
-        except Exception as e:
-            print(f"- could not start {name} ({e})")
-            raise Exception("Could not start IRC server")
+        self.irc_container().start(self.driver)
 
 
     def start_distributor(self):
         name = "joinmarket-distributor"
         port = 28183  # Use a specific port for the distributor
-        core_wallet = self.create_core_wallet(name)
-        try:
-            ip, distributor_node_ports, route = self.driver.run(
-                name,
-                self.image_ref("joinmarket-client-server"),
-                env=self.joinmarket_container_env(core_wallet),
-                ports={28183: port},
-                cpu=1,
-                memory=1024,
-                service_account="joinmarket"
-            )
-        except Exception as e:
-            print(f"- could not start {name} ({e})")
-            raise Exception("Could not start distributor")
+        self.create_core_wallet(name)
+        ip, distributor_node_ports, route = self.wallet_container(name, port, distributor=True).start(self.driver)
 
         actual_ip, actual_port = self.service_endpoint(ip, port, distributor_node_ports, route, tls=True)
 
@@ -330,23 +335,7 @@ class JoinmarketEngine(EngineBase):
 
     def start_orderbook_watch(self):
         name = "joinmarket-obwatch"
-        port = 62601
-        try:
-            ip, obwatch_ports, route = self.driver.run(
-                name,
-                self.image_ref("joinmarket-client-server"),
-                env={"MODE": "obwatch"},
-                ports={62601: port},
-                cpu=0.25,
-                memory=256,
-                service_account="joinmarket",
-                run_as_user=1000,
-                run_as_group=1000,
-                proxy=self.args.proxy
-            )
-        except Exception as e:
-            print(f"- could not start {name} ({e})")
-            raise Exception("Could not start orderbook watcher")
+        ip, obwatch_ports, route = self.watcher_container().start(self.driver)
 
         # Determine how to reach the service from the controller
         actual_ip, actual_port = self.service_endpoint(ip, 62601, obwatch_ports, route)
@@ -504,23 +493,17 @@ class JoinmarketEngine(EngineBase):
     def start_client(self, idx: int, wallet: WalletConfig | None = None):
         name = f"jcs-{idx:03}"
         port = 28184 + idx
-        core_wallet = self.create_core_wallet(name)
+        self.create_core_wallet(name)
         try:
+            spec = self.wallet_container(name, port)
+            if self._wallet_start_cancelled is not None and self._wallet_start_cancelled.is_set():
+                return None
             print(f"Starting joinmarket-client-server: {name}")
-            ip, client_node_ports, route = self.driver.run(
-                name,
-                self.image_ref("joinmarket-client-server"),
-                env=self.joinmarket_container_env(core_wallet),
-                ports={28183: port},
-                cpu=(0.05),
-                memory=(64),
-                service_account="joinmarket",
-                run_as_user=1000,
-                run_as_group=1000,
-                proxy=self.args.proxy
-            )
+            ip, client_node_ports, route = spec.start(self.driver)
             print(f"Started joinmarket-client-server: {name}")
         except Exception as e:
+            if isinstance(e, PodReservationError) or self._needs_quota_readmission(e):
+                raise
             print(f"- error starting {name}: {e}")
             return None
 
@@ -547,6 +530,8 @@ class JoinmarketEngine(EngineBase):
         name = f"jcs-{idx:03}"
         try:
             self.driver.stop(name)
+        except PodReservationError:
+            raise
         except Exception as e:
             print(f"- could not stop client {name}: {e}")
 

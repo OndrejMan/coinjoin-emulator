@@ -13,10 +13,12 @@ from traceback import print_exception
 
 import requests
 
+from manager.driver import ContainerSpec
 from manager.engine.base.manifest import ProducerLabelEvidence
 from manager.engine.configuration import ScenarioConfig, WalletConfig, WasabiConfig
 from manager.engine.engine_base import EngineBase
 from manager.engine.postmix_spends import PostmixSpendSchedule
+from manager.exceptions import PodReservationError
 from manager.wasabi_backend_factory import (
     BackendArchitecture,
     create_backend,
@@ -186,6 +188,32 @@ class WasabiEngine(EngineBase):
         if self.runs_coordinator():
             self.start_wasabi_coordinator()
 
+    def engine_containers(self):
+        # An in-cluster endpoint is a deterministic Service name. It does not
+        # depend on an IP, readiness probe or a wallet having been funded.
+        address = self.driver.service_address
+        node = self.args.btc_node_ip or address("btc-node")
+        env = {"ADDR_BTC_NODE": node}
+        if self.runs_backend():
+            yield self.backend_container(node)
+            env["ADDR_WASABI_BACKEND"] = self.args.wasabi_backend_ip or address("wasabi-backend")
+        if self.runs_coordinator():
+            yield self.coordinator_container(node)
+            env["ADDR_WASABI_COORDINATOR"] = address("wasabi-coordinator")
+        yield self.distributor_container(env)
+        for idx, wallet in enumerate(self.scenario.wallets):
+            yield self.client_container(idx, wallet, env, report_ignored=False)
+
+    def backend_container(self, node):
+        return ContainerSpec(
+            "wasabi-backend",
+            f"{self.args.image_prefix}wasabi-backend:{get_backend_version(self.architecture())}",
+            ports={37127: 37127},
+            env={"WASABI_BIND": "http://0.0.0.0:37127", "ADDR_BTC_NODE": node},
+            cpu=8.0,
+            memory=8192,
+        )
+
     def start_wasabi_backend(self):
         """Start the Wasabi backend with the appropriate version."""
         if self.node is None:
@@ -195,17 +223,8 @@ class WasabiEngine(EngineBase):
 
         version = get_backend_version(self.backend_architecture)
 
-        wasabi_backend_ip, wasabi_backend_ports, route = self.driver.run(
-            "wasabi-backend",
-            f"{self.args.image_prefix}wasabi-backend:{version}",
-            ports={37127: 37127},
-            env={
-                "WASABI_BIND": "http://0.0.0.0:37127",
-                "ADDR_BTC_NODE": self.args.btc_node_ip or self.node.internal_ip,
-            },
-            cpu=8.0,
-            memory=8192,
-        )
+        spec = self.backend_container(self.args.btc_node_ip or self.node.internal_ip)
+        wasabi_backend_ip, wasabi_backend_ports, route = spec.start(self.driver)
         sleep(1)
 
         config_path = f"./containers/wasabi-backend/{version}/WabiSabiConfig.json"
@@ -249,6 +268,16 @@ class WasabiEngine(EngineBase):
                     raise
             sleep(1)
 
+    def coordinator_container(self, node):
+        return ContainerSpec(
+            "wasabi-coordinator",
+            f"{self.args.image_prefix}wasabi-coordinator:{get_backend_version(self.architecture())}",
+            ports={37128: 37128},
+            env={"ADDR_BTC_NODE": node, "WASABI_BIND": "http://0.0.0.0:37128"},
+            cpu=4.0,
+            memory=4096,
+        )
+
     def start_wasabi_coordinator(self):
         """Start the Wasabi coordinator (split and coordinator-only architectures)."""
         if self.node is None:
@@ -257,17 +286,8 @@ class WasabiEngine(EngineBase):
             self.backend_architecture = self.determine_backend_architecture()
         version = get_backend_version(self.backend_architecture)
         for attempt in range(1, WASABI_COORDINATOR_START_ATTEMPTS + 1):
-            wasabi_coordinator_ip, wasabi_coordinator_ports, route = self.driver.run(
-                "wasabi-coordinator",
-                f"{self.args.image_prefix}wasabi-coordinator:{version}",
-                ports={37128: 37128},
-                env={
-                    "ADDR_BTC_NODE": self.args.btc_node_ip or self.node.internal_ip,
-                    "WASABI_BIND": "http://0.0.0.0:37128",
-                },
-                cpu=4.0,
-                memory=4096,
-            )
+            spec = self.coordinator_container(self.args.btc_node_ip or self.node.internal_ip)
+            wasabi_coordinator_ip, wasabi_coordinator_ports, route = spec.start(self.driver)
             self.upload_coordinator_config(version)
 
             coordinator_host, coordinator_port = self.service_endpoint(
@@ -333,19 +353,21 @@ class WasabiEngine(EngineBase):
                 "/home/wasabi/coordinator-config.ready",
             )
 
-    def start_distributor(self):
-        distributor_env = self.wasabi_service_env()
-
+    def distributor_container(self, env):
         distributor_version = self.scenario.distributor_version or self.scenario.default_version
-        wasabi_client_distributor_ip, wasabi_client_distributor_ports, route = self.driver.run(
+        return ContainerSpec(
             "wasabi-client-distributor",
             f"{self.args.image_prefix}wasabi-client:{distributor_version}",
-            env=distributor_env,
+            env=env,
             ports={37128: 37131},
             cpu=1.0,
             memory=2048,
         )
 
+    def start_distributor(self):
+        spec = self.distributor_container(self.wasabi_service_env())
+        wasabi_client_distributor_ip, wasabi_client_distributor_ports, route = spec.start(self.driver)
+        distributor_version = self.scenario.distributor_version or self.scenario.default_version
         distributor_host, distributor_port = self.service_endpoint(
             wasabi_client_distributor_ip, 37128, wasabi_client_distributor_ports, route
         )
@@ -374,9 +396,11 @@ class WasabiEngine(EngineBase):
             stop=stop,
         )
 
-    def start_client(self, idx: int, wallet: WalletConfig | None = None):
-        if wallet is None:
-            raise ValueError("wallet parameter is required")
+    def client_container(self, idx: int, wallet: WalletConfig, service_env, *, report_ignored=True):
+        def warn(message):
+            if report_ignored:
+                print(message)
+
         version = wallet.version or self.scenario.default_version
 
         wasabi_config = wallet.wasabi
@@ -389,13 +413,13 @@ class WasabiEngine(EngineBase):
 
         if anon_score_target is not None and version_below(version, "2.0.3"):
             anon_score_target = None
-            print(
+            warn(
                 f"Anon Score Target is ignored for wallet {idx} as it is curently supported only for version 2.0.3 and newer"
             )
 
         if redcoin_isolation is not None and version_below(version, "2.0.3"):
             redcoin_isolation = None
-            print(
+            warn(
                 f"Redcoin isolation is ignored for wallet {idx} as it is curently supported only for version 2.0.3 and newer"
             )
 
@@ -404,15 +428,12 @@ class WasabiEngine(EngineBase):
         if (anon_score_target is not None or redcoin_isolation is not None) and version_at_least(version, "2.6.0"):
             anon_score_target = None
             redcoin_isolation = None
-            print(
+            warn(
                 f"WARNING: Anon Score Target and redcoin isolation are ignored for wallet {idx}: the {version} client "
                 "keeps Wasabi's default profile (anon score target 10, red coin isolation on, so at most one "
                 "fresh coin per round)"
             )
 
-        service_env = self.wasabi_service_env()
-
-        sleep(random.random() * 3)
         name = f"wasabi-client-{idx:03}"
         optional_env = {
             **service_env,
@@ -424,16 +445,30 @@ class WasabiEngine(EngineBase):
         # which has no representation for an unset value.
         client_env = {key: value for key, value in optional_env.items() if value is not None}
 
+        legacy = version_below(version, "2.0.4")
+        return ContainerSpec(
+            name,
+            f"{self.args.image_prefix}wasabi-client:{version}",
+            env=client_env,
+            ports={37128: 37132 + idx},
+            cpu=0.3 if legacy else 0.1,
+            memory=1024 if legacy else 768,
+        )
+
+    def start_client(self, idx: int, wallet: WalletConfig | None = None):
+        if wallet is None:
+            raise ValueError("wallet parameter is required")
+        version = wallet.version or self.scenario.default_version
+        spec = self.client_container(idx, wallet, self.wasabi_service_env())
+        name = spec.name
+        sleep(random.random() * 3)
+        if self._wallet_start_cancelled is not None and self._wallet_start_cancelled.is_set():
+            return None
         try:
-            ip, manager_ports, route = self.driver.run(
-                name,
-                f"{self.args.image_prefix}wasabi-client:{version}",
-                env=client_env,
-                ports={37128: 37132 + idx},
-                cpu=(0.3 if version_below(version, "2.0.4") else 0.1),
-                memory=(1024 if version_below(version, "2.0.4") else 768),
-            )
+            ip, manager_ports, route = spec.start(self.driver)
         except Exception as e:
+            if isinstance(e, PodReservationError) or self._needs_quota_readmission(e):
+                raise
             print(f"- could not start {name} ({e})")
             return None
 

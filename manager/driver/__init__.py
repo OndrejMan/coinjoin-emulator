@@ -109,6 +109,22 @@ def warn_if_host_ports_unreserved(
         )
 
 
+class ContainerSpec:
+    """One definition for reserving a pod and starting its container later."""
+
+    def __init__(self, name: str, image: str, **options):
+        self.name = name
+        self.image = image
+        self.options = options
+
+    def start(self, driver):
+        try:
+            return driver.run(self.name, self.image, **self.options)
+        except Exception as error:
+            error.add_note(f"Could not start container {self.name}")
+            raise
+
+
 class Driver(ABC):
     @abstractmethod
     def has_image(self, name):
