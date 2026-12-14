@@ -370,6 +370,9 @@ class KubernetesDriver(Driver):
             },
         }
 
+    def service_address(self, name):
+        return f"{self.resource_name(name)}.{self.namespace}.svc.cluster.local"
+
     def run(
         self,
         name,
@@ -430,16 +433,9 @@ class KubernetesDriver(Driver):
             self._service_aliases[name] = resp.spec.cluster_ip
 
         if self.in_cluster:
-            # For in-cluster: return service DNS name, original port mapping, no route
-            port_mapping = {target_port: container_port for target_port, container_port in ports.items()}
-            service_dns_name = f"{resource}.{self.namespace}.svc.cluster.local"
-            return service_dns_name, port_mapping, None
-        else:
-            # For external: return pod IP, node port mapping, no route (existing behavior)
-            port_mapping = dict(
-                map(lambda x: (x.target_port, x.node_port), resp.spec.ports)
-            )
-            return pod_ip or "", port_mapping, None
+            return self.service_address(name), dict(ports), None
+        port_mapping = {x.target_port: x.node_port for x in resp.spec.ports}
+        return pod_ip or "", port_mapping, None
 
     def _create_pod(self, name, pod_manifest):
         try:
