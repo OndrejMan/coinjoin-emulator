@@ -417,6 +417,26 @@ class KubernetesDriver(Driver):
             opts.get("run_as_user"), opts.get("volumes"), opts.get("command"), opts.get("run_as_group"),
         )
 
+    def _release(self, name, image, env, ports, cpu, memory, run_as_user, kwargs):
+        assert self._prepared is not None
+        spec, manifest, uid, index = self._prepared[name]
+        expected = dict(spec.options)
+        actual = dict(kwargs, env=env, ports=ports, cpu=cpu, memory=memory, run_as_user=run_as_user)
+        if image != spec.image or any(actual.get(k) != expected.get(k) for k in actual.keys() | expected.keys()):
+            raise StartupError(f"Launch definition differs from the reserved pod {name}")
+        # A concurrent deletion/replacement must never open somebody else's gate.
+        path = f"/spec/schedulingGates/{index}"
+        self.client.patch_namespaced_pod(
+            name=self.resource_name(name), namespace=self.namespace,
+            body=[
+                {"op": "test", "path": "/metadata/uid", "value": uid},
+                {"op": "test", "path": path + "/name", "value": START_GATE},
+                {"op": "remove", "path": path},
+            ],
+        )
+        del self._prepared[name]
+        return manifest
+
     def run(
         self,
         name,
@@ -428,12 +448,16 @@ class KubernetesDriver(Driver):
         run_as_user=None,
         **kwargs
     ):
-        pod_manifest = self.build_pod_manifest(
-            name, image, env, ports, cpu, memory, run_as_user,
-            kwargs.get("volumes"), kwargs.get("command"), kwargs.get("run_as_group"),
-        )
         resource = self.resource_name(name)
-        self._create_pod(resource, pod_manifest)
+        prepared = self._prepared is not None and name in self._prepared
+        if prepared:
+            pod_manifest = self._release(name, image, env, ports, cpu, memory, run_as_user, kwargs)
+        else:
+            pod_manifest = self.build_pod_manifest(
+                name, image, env, ports, cpu, memory, run_as_user,
+                kwargs.get("volumes"), kwargs.get("command"), kwargs.get("run_as_group"),
+            )
+            self._create_pod(resource, pod_manifest)
 
         try:
             pod_ip = self._wait_for_pod_ip(resource)
@@ -442,13 +466,15 @@ class KubernetesDriver(Driver):
                 raise
             print(f"[WARNING] kubelet forbade {RESERVED_PORTS_SYSCTL} for pod {resource}; recreating it without it")
             self._delete(resource)
+            pod_manifest["spec"].pop("schedulingGates", None)
+            prepared = False
             self._create_pod(resource, pod_manifest)
             pod_ip = self._wait_for_pod_ip(resource)
         except Exception as e:
             print(f"Failed to get pod IP: {e}")
             raise
 
-        service = self._create_service(name, ports)
+        service = None if prepared else self._create_service(name, ports)
         if self.in_cluster:
             return self.service_address(name), dict(ports), None
         port_mapping = {x.target_port: x.node_port for x in service.spec.ports}

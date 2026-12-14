@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 import pytest
 from kubernetes.client.exceptions import ApiException
 
+from manager.driver.kubernetes import START_GATE
 from manager.engine.configuration import ScenarioConfig, WalletConfig
 from manager.engine.joinmarket_engine import JoinmarketEngine
 from manager.engine.wasabi_engine import WasabiEngine
@@ -20,6 +21,22 @@ def cluster(monkeypatch):
     monkeypatch.setenv("COINJOIN_OWNER_POD_NAMESPACE", "coinjoin")
     monkeypatch.setenv("COINJOIN_RUN_OWNER", "alice")
     instance = driver(in_cluster=True, run_id="trial")
+    api = instance.client
+
+    def create(body, namespace):
+        assert namespace == "coinjoin"
+        assert body["spec"]["schedulingGates"] == [{"name": START_GATE}]
+        assert body["metadata"]["ownerReferences"][0]["uid"] == "controller-uid"
+        return SimpleNamespace(
+            metadata=SimpleNamespace(uid=body["metadata"]["name"] + "-uid"),
+            spec=SimpleNamespace(scheduling_gates=[
+                SimpleNamespace(name="external.invalid/wait"), SimpleNamespace(name=START_GATE)
+            ]),
+        )
+
+    api.create_namespaced_pod.side_effect = create
+    api.create_namespaced_service.return_value = SimpleNamespace(spec=SimpleNamespace(cluster_ip="10.0.0.1"))
+    api.read_namespaced_pod_status.return_value.status.pod_ip = "10.0.0.2"
     return instance
 
 
@@ -33,6 +50,28 @@ def engine_for(cluster, version="2.6.0"):
     engine.versions = {version}
     engine.scenario = ScenarioConfig("test", 10, 0, version, [WalletConfig(funds=[1]) for _ in range(3)])
     return engine
+
+
+def test_all_pods_precede_first_release_and_only_our_gate_is_removed(cluster):
+    specs = [engine_for(cluster).btc_node_container()]
+    count = len(specs)
+    cluster.preallocate(specs)
+    api = cluster.client
+    assert api.create_namespaced_pod.call_count == api.create_namespaced_service.call_count == count
+    api.patch_namespaced_pod.assert_not_called()
+    api.read_namespaced_pod_status.assert_not_called()
+    for spec in specs:
+        address, ports, _ = spec.start(cluster)
+        assert address == cluster.service_address(spec.name) and ports == spec.options["ports"]
+        update = api.patch_namespaced_pod.call_args.kwargs
+        assert update["name"] == cluster.resource_name(spec.name)
+        assert update["body"] == [
+            {"op": "test", "path": "/metadata/uid", "value": update["name"] + "-uid"},
+            {"op": "test", "path": "/spec/schedulingGates/1/name", "value": START_GATE},
+            {"op": "remove", "path": "/spec/schedulingGates/1"},
+        ]
+    assert api.patch_namespaced_pod.call_count == api.create_namespaced_pod.call_count == count
+    assert api.create_namespaced_service.call_count == count
 
 
 def test_cleanup_handles_only_the_current_controller_even_when_run_labels_match(cluster):
