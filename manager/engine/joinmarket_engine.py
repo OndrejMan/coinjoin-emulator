@@ -175,6 +175,13 @@ class JoinmarketEngine(EngineBase):
             cpu=0.25, memory=256, service_account="irc-server", run_as_user=10000,
         )
 
+    def watcher_container(self):
+        return ContainerSpec(
+            "joinmarket-obwatch", self.image_ref("joinmarket-client-server"),
+            env={"MODE": "obwatch"}, ports={62601: 62601}, cpu=0.25, memory=256,
+            service_account="joinmarket", run_as_user=1000, run_as_group=1000, proxy=self.args.proxy,
+        )
+
     def validate_clients(self):
         super().validate_clients()
         roles = {getattr(client, "type", "") for client in self.clients}
@@ -326,20 +333,8 @@ class JoinmarketEngine(EngineBase):
 
     def start_orderbook_watch(self):
         name = "joinmarket-obwatch"
-        port = 62601
         try:
-            ip, obwatch_ports, route = self.driver.run(
-                name,
-                self.image_ref("joinmarket-client-server"),
-                env={"MODE": "obwatch"},
-                ports={62601: port},
-                cpu=0.25,
-                memory=256,
-                service_account="joinmarket",
-                run_as_user=1000,
-                run_as_group=1000,
-                proxy=self.args.proxy
-            )
+            ip, obwatch_ports, route = self.watcher_container().start(self.driver)
         except Exception as e:
             print(f"- could not start {name} ({e})")
             raise Exception("Could not start orderbook watcher")
