@@ -14,7 +14,7 @@ from manager.btc_node import BtcNode
 from manager.driver import ContainerSpec
 from manager.engine.base.manifest import write_producer_label_manifest
 from manager.engine.configuration import FundConfig, ScenarioConfig, WalletConfig
-from manager.exceptions import RpcError
+from manager.exceptions import KubernetesResourceQuotaError, RpcError
 from manager.run_log import RunLog
 from manager.run_timezone import DEFAULT_RUN_TIMEZONE
 
@@ -211,6 +211,10 @@ class EngineBase:
 
     def stop_client(self, idx: int):
         raise NotImplementedError
+
+    def _needs_quota_readmission(self, error):
+        """Only a preallocated run can hand a quota refusal back to the conductor."""
+        return isinstance(error, KubernetesResourceQuotaError) and getattr(self.args, "preallocate_pods", False)
 
     def _start_classified_wallets(self, pool, wallet_list, fb_batch_size=5, fb_batch_delay=15):
         """

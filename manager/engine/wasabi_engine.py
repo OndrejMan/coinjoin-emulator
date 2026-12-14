@@ -444,6 +444,8 @@ class WasabiEngine(EngineBase):
         try:
             ip, manager_ports, route = spec.start(self.driver)
         except Exception as e:
+            if self._needs_quota_readmission(e):
+                raise
             print(f"- could not start {name} ({e})")
             return None
 
