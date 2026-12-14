@@ -118,7 +118,11 @@ class ContainerSpec:
         self.options = options
 
     def start(self, driver):
-        return driver.run(self.name, self.image, **self.options)
+        try:
+            return driver.run(self.name, self.image, **self.options)
+        except Exception as error:
+            error.add_note(f"Could not start container {self.name}")
+            raise
 
 
 class Driver(ABC):

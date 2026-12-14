@@ -6,8 +6,10 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from manager.driver import ContainerSpec
 from manager.engine.configuration import ScenarioConfig, WalletConfig
 from manager.engine.engine_base import EngineBase
+from manager.exceptions import KubernetesResourceQuotaError
 
 
 class RuntimeEngine(EngineBase):
@@ -35,6 +37,19 @@ def args(**overrides: object) -> types.SimpleNamespace:
 
 def engine(run_args: types.SimpleNamespace, driver: Mock) -> RuntimeEngine:
     return RuntimeEngine(run_args, driver, "/logs")
+
+
+def test_container_start_preserves_the_driver_error_and_names_the_container() -> None:
+    driver = Mock()
+    error = KubernetesResourceQuotaError("exceeded quota")
+    error.add_note("requests.cpu")
+    driver.run.side_effect = error
+
+    with pytest.raises(KubernetesResourceQuotaError) as caught:
+        ContainerSpec("irc-server", "test/irc-server").start(driver)
+
+    assert caught.value is error
+    assert error.__notes__ == ["requests.cpu", "Could not start container irc-server"]
 
 
 def test_exact_image_override_is_pulled_and_used() -> None:
