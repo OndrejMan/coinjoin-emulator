@@ -251,6 +251,16 @@ class WasabiEngine(EngineBase):
                     raise
             sleep(1)
 
+    def coordinator_container(self, node):
+        return ContainerSpec(
+            "wasabi-coordinator",
+            f"{self.args.image_prefix}wasabi-coordinator:{get_backend_version(self.architecture())}",
+            ports={37128: 37128},
+            env={"ADDR_BTC_NODE": node, "WASABI_BIND": "http://0.0.0.0:37128"},
+            cpu=4.0,
+            memory=4096,
+        )
+
     def start_wasabi_coordinator(self):
         """Start the Wasabi coordinator (split and coordinator-only architectures)."""
         if self.node is None:
@@ -259,17 +269,8 @@ class WasabiEngine(EngineBase):
             self.backend_architecture = self.determine_backend_architecture()
         version = get_backend_version(self.backend_architecture)
         for attempt in range(1, WASABI_COORDINATOR_START_ATTEMPTS + 1):
-            wasabi_coordinator_ip, wasabi_coordinator_ports, route = self.driver.run(
-                "wasabi-coordinator",
-                f"{self.args.image_prefix}wasabi-coordinator:{version}",
-                ports={37128: 37128},
-                env={
-                    "ADDR_BTC_NODE": self.args.btc_node_ip or self.node.internal_ip,
-                    "WASABI_BIND": "http://0.0.0.0:37128",
-                },
-                cpu=4.0,
-                memory=4096,
-            )
+            spec = self.coordinator_container(self.args.btc_node_ip or self.node.internal_ip)
+            wasabi_coordinator_ip, wasabi_coordinator_ports, route = spec.start(self.driver)
             self.upload_coordinator_config(version)
 
             coordinator_host, coordinator_port = self.service_endpoint(
