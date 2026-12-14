@@ -11,6 +11,7 @@ from typing import cast
 
 import backoff
 
+from manager.driver import ContainerSpec
 from manager.engine.base.manifest import ProducerLabelEvidence
 from manager.engine.configuration import JoinMarketConfig, JoinMarketRole, ScenarioConfig, WalletConfig
 from manager.engine.engine_base import EngineBase
@@ -168,6 +169,12 @@ class JoinmarketEngine(EngineBase):
     def joinmarket_container_env(self, rpc_wallet_file):
         return {"JM_RPC_WALLET_FILE": rpc_wallet_file}
 
+    def irc_container(self):
+        return ContainerSpec(
+            "irc-server", self.image_ref("irc-server"), env={}, ports={6667: 6667},
+            cpu=0.25, memory=256, service_account="irc-server", run_as_user=10000,
+        )
+
     def validate_clients(self):
         super().validate_clients()
         roles = {getattr(client, "type", "") for client in self.clients}
@@ -207,20 +214,9 @@ class JoinmarketEngine(EngineBase):
         return [*super().infrastructure_names(), "irc-server", "joinmarket-distributor"]
 
     def start_irc_server(self):
-        # TODO: When the container fails to start, the exception is not thrown and it is not recognized.
         name = "irc-server"
-
         try:
-            ip, manager_ports, _ = self.driver.run(
-                name,
-                self.image_ref("irc-server"),
-                env={},  # Add any necessary environment variables
-                ports={6667: 6667},
-                cpu=0.25,
-                memory=256,
-                service_account="irc-server",
-                run_as_user=10000,
-            )
+            self.irc_container().start(self.driver)
         except Exception as e:
             print(f"- could not start {name} ({e})")
             raise Exception("Could not start IRC server")
