@@ -427,9 +427,19 @@ class KubernetesDriver(Driver):
         try:
             self._open_gate(name, uid, index)
         except Exception as error:
-            raise PodReservationError(f"Could not release reserved pod {name}: {error}") from error
+            rejected = isinstance(error, ApiException) and 400 <= (error.status or 0) < 500
+            if rejected or not self._confirmed_release(name, uid):
+                raise PodReservationError(f"Could not release reserved pod {name}: {error}") from error
         del self._prepared[name]
         return manifest, uid
+
+    def _confirmed_release(self, name, uid):
+        """A lost PATCH response can still mean the original pod was released."""
+        try:
+            pod = self.client.read_namespaced_pod(name=self.resource_name(name), namespace=self.namespace)
+        except Exception as error:
+            raise PodReservationError(f"Could not confirm release of {name}: {error}") from error
+        return pod.metadata.uid == uid and all(g.name != START_GATE for g in pod.spec.scheduling_gates or [])
 
     def _open_gate(self, name, uid, index):
         # A concurrent deletion/replacement must never open somebody else's gate.

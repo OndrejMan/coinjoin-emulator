@@ -228,3 +228,21 @@ def test_failed_reservation_is_not_a_wallet_retry(cluster, version, failure):
     assert cluster.client.create_namespaced_pod.call_count == len(specs)
     assert cluster.client.patch_namespaced_pod.call_count == (failure == "patch")
     cluster.client.read_namespaced_pod.assert_not_called()
+
+
+@pytest.mark.parametrize("uid, gated, released", [("same", False, True), ("other", False, False), ("same", True, False)])
+def test_lost_patch_response_requires_confirmation_on_the_original_pod(cluster, uid, gated, released):
+    spec = engine_for(cluster).btc_node_container()
+    cluster.preallocate([spec])
+    cluster.client.patch_namespaced_pod.side_effect = TimeoutError()
+    cluster.client.read_namespaced_pod.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(uid=cluster.resource_name(spec.name) + "-uid" if uid == "same" else "new"),
+        spec=SimpleNamespace(scheduling_gates=[SimpleNamespace(name=START_GATE)] if gated else None),
+    )
+    if released:
+        spec.start(cluster)
+    else:
+        with pytest.raises(StartupError):
+            spec.start(cluster)
+    assert (spec.name not in cluster._prepared) == released
+    cluster.client.create_namespaced_pod.assert_called_once()
