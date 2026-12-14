@@ -13,6 +13,7 @@ from traceback import print_exception
 
 import requests
 
+from manager.driver import ContainerSpec
 from manager.engine.base.manifest import ProducerLabelEvidence
 from manager.engine.configuration import ScenarioConfig, WalletConfig, WasabiConfig
 from manager.engine.engine_base import EngineBase
@@ -186,6 +187,16 @@ class WasabiEngine(EngineBase):
         if self.runs_coordinator():
             self.start_wasabi_coordinator()
 
+    def backend_container(self, node):
+        return ContainerSpec(
+            "wasabi-backend",
+            f"{self.args.image_prefix}wasabi-backend:{get_backend_version(self.architecture())}",
+            ports={37127: 37127},
+            env={"WASABI_BIND": "http://0.0.0.0:37127", "ADDR_BTC_NODE": node},
+            cpu=8.0,
+            memory=8192,
+        )
+
     def start_wasabi_backend(self):
         """Start the Wasabi backend with the appropriate version."""
         if self.node is None:
@@ -195,17 +206,8 @@ class WasabiEngine(EngineBase):
 
         version = get_backend_version(self.backend_architecture)
 
-        wasabi_backend_ip, wasabi_backend_ports, route = self.driver.run(
-            "wasabi-backend",
-            f"{self.args.image_prefix}wasabi-backend:{version}",
-            ports={37127: 37127},
-            env={
-                "WASABI_BIND": "http://0.0.0.0:37127",
-                "ADDR_BTC_NODE": self.args.btc_node_ip or self.node.internal_ip,
-            },
-            cpu=8.0,
-            memory=8192,
-        )
+        spec = self.backend_container(self.args.btc_node_ip or self.node.internal_ip)
+        wasabi_backend_ip, wasabi_backend_ports, route = spec.start(self.driver)
         sleep(1)
 
         config_path = f"./containers/wasabi-backend/{version}/WabiSabiConfig.json"
