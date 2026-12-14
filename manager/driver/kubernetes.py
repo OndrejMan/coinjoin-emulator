@@ -433,8 +433,8 @@ class KubernetesDriver(Driver):
             resp = self.client.create_namespaced_service(
                 body=service_manifest, namespace=self.namespace
             )
-        except Exception as e:
-            print(f"Failed to create service: {e}")
+        except ApiException as error:
+            self._check_quota(error, "service", self.resource_name(name))
             raise
         if self.resource_name(name) != name and resp.spec.cluster_ip:
             self._service_aliases[name] = resp.spec.cluster_ip
