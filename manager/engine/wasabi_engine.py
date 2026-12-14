@@ -384,6 +384,7 @@ class WasabiEngine(EngineBase):
             raise ValueError("wallet parameter is required")
         version = wallet.version or self.scenario.default_version
 
+        service_env = self.wasabi_service_env()
         wasabi_config = wallet.wasabi
         anon_score_target = (
             wasabi_config.anon_score_target if wasabi_config else self.scenario.default_anon_score_target
@@ -415,9 +416,6 @@ class WasabiEngine(EngineBase):
                 "fresh coin per round)"
             )
 
-        service_env = self.wasabi_service_env()
-
-        sleep(random.random() * 3)
         name = f"wasabi-client-{idx:03}"
         optional_env = {
             **service_env,
@@ -429,14 +427,16 @@ class WasabiEngine(EngineBase):
         # which has no representation for an unset value.
         client_env = {key: value for key, value in optional_env.items() if value is not None}
 
+        legacy = version_below(version, "2.0.4")
+        sleep(random.random() * 3)
         try:
             ip, manager_ports, route = self.driver.run(
                 name,
                 f"{self.args.image_prefix}wasabi-client:{version}",
                 env=client_env,
                 ports={37128: 37132 + idx},
-                cpu=(0.3 if version_below(version, "2.0.4") else 0.1),
-                memory=(1024 if version_below(version, "2.0.4") else 768),
+                cpu=0.3 if legacy else 0.1,
+                memory=1024 if legacy else 768,
             )
         except Exception as e:
             print(f"- could not start {name} ({e})")
