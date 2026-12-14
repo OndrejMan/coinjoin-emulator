@@ -17,6 +17,7 @@ from manager.engine.wasabi_engine import (
     DEFAULT_ROUND_STALL_TIMEOUT,
     WasabiEngine,
 )
+from manager.exceptions import StartupError
 from manager.run_log import RunLog
 from manager.run_timezone import DEFAULT_RUN_TIMEZONE
 
@@ -107,6 +108,14 @@ def run():
 
 
 def run_engine(engine, driver, args):
+    if getattr(args, "preallocate_pods", False):
+        # Even diagnostics and cleanup can touch a namespace. Validate the scope first.
+        try:
+            driver.validate_preallocation()
+        except (StartupError, ValueError) as error:
+            print(f"Invalid pod preallocation: {error}", file=sys.stderr, flush=True)
+            return finalize_controller_marker(1)
+
     exit_code = 0
     try:
         engine.run()

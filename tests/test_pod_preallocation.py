@@ -12,6 +12,7 @@ from manager.engine.joinmarket_engine import JoinmarketEngine
 from manager.engine.wasabi_engine import WasabiEngine
 from manager.exceptions import KubernetesResourceQuotaError, PodReservationError, StartupError
 from tests.test_kubernetes_driver_contract import driver
+from tests.test_pipeline_contract import load_entrypoint
 
 
 @pytest.fixture
@@ -181,6 +182,32 @@ def test_standalone_joinmarket_can_continue_without_watcher_on_quota_denial(clus
     engine.start_engine_infrastructure()
     engine.start_orderbook_watch.assert_called_once()
     assert engine.obwatch_client is None
+
+
+@pytest.mark.parametrize("invalid", ["run", "reuse", "external", "owner", "namespace"])
+def test_invalid_preallocation_never_touches_the_namespace(cluster, monkeypatch, tmp_path, invalid):
+    engine = engine_for(cluster, "joinmarket")
+    engine.prepare_images = Mock()
+    engine.args.download_btc_data = ""
+    marker = tmp_path / "failed"
+    engine.args.controller_failed_marker = str(marker)
+    if invalid == "run":
+        cluster.run_id = engine.args.run_id = None
+    elif invalid == "reuse":
+        cluster.reuse_namespace = False
+        cluster.client.create_namespace.side_effect = ApiException(status=409)
+    elif invalid == "external":
+        cluster.in_cluster = False
+    elif invalid == "owner":
+        monkeypatch.delenv("COINJOIN_OWNER_POD_UID")
+    else:
+        monkeypatch.setenv("COINJOIN_OWNER_POD_NAMESPACE", "another")
+    entrypoint = load_entrypoint()
+    entrypoint.args = engine.args
+    assert entrypoint.run_engine(engine, cluster, engine.args) == 1
+    assert marker.is_file() and "startup-quota" not in marker.read_text()
+    assert not cluster.client.mock_calls
+    engine.prepare_images.assert_not_called()
 
 
 @pytest.mark.parametrize("name", ["btc-node", "irc-server"])
