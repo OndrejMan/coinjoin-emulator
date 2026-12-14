@@ -182,6 +182,15 @@ class JoinmarketEngine(EngineBase):
             service_account="joinmarket", run_as_user=1000, run_as_group=1000, proxy=self.args.proxy,
         )
 
+    def wallet_container(self, name, port, *, distributor=False):
+        return ContainerSpec(
+            name, self.image_ref("joinmarket-client-server"),
+            env=self.joinmarket_container_env(self.core_wallet_name(name)), ports={28183: port},
+            cpu=1 if distributor else 0.05, memory=1024 if distributor else 64,
+            service_account="joinmarket",
+            **({} if distributor else {"run_as_user": 1000, "run_as_group": 1000, "proxy": self.args.proxy}),
+        )
+
     def validate_clients(self):
         super().validate_clients()
         roles = {getattr(client, "type", "") for client in self.clients}
@@ -232,17 +241,9 @@ class JoinmarketEngine(EngineBase):
     def start_distributor(self):
         name = "joinmarket-distributor"
         port = 28183  # Use a specific port for the distributor
-        core_wallet = self.create_core_wallet(name)
+        self.create_core_wallet(name)
         try:
-            ip, distributor_node_ports, route = self.driver.run(
-                name,
-                self.image_ref("joinmarket-client-server"),
-                env=self.joinmarket_container_env(core_wallet),
-                ports={28183: port},
-                cpu=1,
-                memory=1024,
-                service_account="joinmarket"
-            )
+            ip, distributor_node_ports, route = self.wallet_container(name, port, distributor=True).start(self.driver)
         except Exception as e:
             print(f"- could not start {name} ({e})")
             raise Exception("Could not start distributor")
@@ -495,21 +496,10 @@ class JoinmarketEngine(EngineBase):
     def start_client(self, idx: int, wallet: WalletConfig | None = None):
         name = f"jcs-{idx:03}"
         port = 28184 + idx
-        core_wallet = self.create_core_wallet(name)
+        self.create_core_wallet(name)
         try:
             print(f"Starting joinmarket-client-server: {name}")
-            ip, client_node_ports, route = self.driver.run(
-                name,
-                self.image_ref("joinmarket-client-server"),
-                env=self.joinmarket_container_env(core_wallet),
-                ports={28183: port},
-                cpu=(0.05),
-                memory=(64),
-                service_account="joinmarket",
-                run_as_user=1000,
-                run_as_group=1000,
-                proxy=self.args.proxy
-            )
+            ip, client_node_ports, route = self.wallet_container(name, port).start(self.driver)
             print(f"Started joinmarket-client-server: {name}")
         except Exception as e:
             print(f"- error starting {name}: {e}")
