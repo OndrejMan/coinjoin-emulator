@@ -9,7 +9,7 @@ from kubernetes.client.exceptions import ApiException
 from manager.engine.configuration import ScenarioConfig, WalletConfig
 from manager.engine.joinmarket_engine import JoinmarketEngine
 from manager.engine.wasabi_engine import WasabiEngine
-from manager.exceptions import KubernetesResourceQuotaError
+from manager.exceptions import KubernetesResourceQuotaError, StartupError
 from tests.test_kubernetes_driver_contract import driver
 
 
@@ -33,6 +33,20 @@ def engine_for(cluster, version="2.6.0"):
     engine.versions = {version}
     engine.scenario = ScenarioConfig("test", 10, 0, version, [WalletConfig(funds=[1]) for _ in range(3)])
     return engine
+
+
+def test_missing_gate_and_foreign_denials_are_not_capacity_waits(cluster):
+    spec = engine_for(cluster).btc_node_container()
+    cluster.client.create_namespaced_pod.side_effect = None
+    cluster.client.create_namespaced_pod.return_value.spec.scheduling_gates = []
+    with pytest.raises(StartupError, match="did not retain"):
+        cluster.preallocate([spec])
+    cluster.client.patch_namespaced_pod.assert_not_called()
+    denied = ApiException(status=403)
+    denied.body = "forbidden: missing permission"
+    cluster.client.create_namespaced_pod.side_effect = denied
+    with pytest.raises(ApiException):
+        cluster.run("new", "image", ports={}, cpu=1, memory=512)
 
 
 def test_client_recreate_preserves_quota_error(cluster):

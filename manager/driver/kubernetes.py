@@ -20,8 +20,9 @@ from kubernetes.stream import stream
 
 from manager.exceptions import KubernetesResourceQuotaError, StartupError
 
-from . import RESERVED_PORT_RANGE, RESERVED_PORTS_SYSCTL, Driver
+from . import RESERVED_PORT_RANGE, RESERVED_PORTS_SYSCTL, ContainerSpec, Driver
 
+START_GATE = "coinjoin.io/await-start"
 POD_IP_WAIT_TIMEOUT_SECONDS = int(os.environ.get("COINJOIN_K8S_POD_IP_TIMEOUT", "1800"))
 DOWNLOAD_TIMEOUT_SECONDS = int(os.environ.get("COINJOIN_K8S_DOWNLOAD_TIMEOUT", "1800"))
 UPLOAD_TIMEOUT_SECONDS = int(os.environ.get("COINJOIN_K8S_UPLOAD_TIMEOUT", "120"))
@@ -157,6 +158,8 @@ def _format_pod_status(status):
 
 
 class KubernetesDriver(Driver):
+    _prepared: dict[str, tuple[ContainerSpec, dict, str, int]] | None = None
+
     def __init__(self, namespace="coinjoin", reuse_namespace=False, pull_secret_path=None, in_cluster=False,
                  run_id=None):
 
@@ -373,6 +376,43 @@ class KubernetesDriver(Driver):
     def service_address(self, name):
         return f"{self.resource_name(name)}.{self.namespace}.svc.cluster.local"
 
+    def validate_preallocation(self):
+        owner = self.owner_reference()
+        if not (self.reuse_namespace and self.run_id and owner):
+            raise StartupError("Pod preallocation requires a run-scoped in-cluster controller")
+
+    def preallocate(self, containers: list[ContainerSpec]) -> None:
+        """Create the real pods under quota, without scheduling any component.
+
+        The manager owns cleanup, including partial batches. Never release a
+        gate before *all* creates succeeded. No placeholder pod or swap.
+        """
+        self.validate_preallocation()
+        if self._prepared is not None or len({c.name for c in containers}) != len(containers):
+            raise StartupError("Duplicate pod reservation")
+        self._prepared = {}
+        for spec in containers:
+            self._reserve(spec)
+        print(f"[quota] Prepared all {len(containers)} gated emulator pods", flush=True)
+
+    def _reserve(self, spec):
+        assert self._prepared is not None
+        manifest = self._manifest(spec)
+        manifest["spec"]["schedulingGates"] = [{"name": START_GATE}]
+        pod = self._create_pod(self.resource_name(spec.name), manifest)
+        gates = [g.name for g in (pod.spec.scheduling_gates or [])]
+        if not pod.metadata.uid or START_GATE not in gates:
+            raise StartupError(f"Kubernetes did not retain the scheduling gate for {spec.name}")
+        self._prepared[spec.name] = (spec, manifest, pod.metadata.uid, gates.index(START_GATE))
+        self._create_service(spec.name, spec.options["ports"])
+
+    def _manifest(self, spec):
+        opts = spec.options
+        return self.build_pod_manifest(
+            spec.name, spec.image, opts.get("env"), opts.get("ports"), opts.get("cpu"), opts.get("memory"),
+            opts.get("run_as_user"), opts.get("volumes"), opts.get("command"), opts.get("run_as_group"),
+        )
+
     def run(
         self,
         name,
@@ -450,8 +490,8 @@ class KubernetesDriver(Driver):
     def _create_pod(self, name, pod_manifest):
         for attempt in range(2):
             try:
-                self.client.create_namespaced_pod(body=pod_manifest, namespace=self.namespace)
-                return
+                pod = self.client.create_namespaced_pod(body=pod_manifest, namespace=self.namespace)
+                break
             except ApiException as error:
                 self._check_quota(error, "pod", name)
                 if attempt == 1 or not _is_sysctl_rejection(error):
@@ -459,6 +499,7 @@ class KubernetesDriver(Driver):
                 if not _strip_reserved_ports_sysctl(pod_manifest):
                     raise
                 print(f"[WARNING] API server rejected {RESERVED_PORTS_SYSCTL} for pod {name}; starting it without it")
+        return pod
 
     def _wait_for_pod_ip(self, name):
         """Wait for a scheduled pod's IP, giving up on a terminal pod or a deadline."""
