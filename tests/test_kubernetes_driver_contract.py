@@ -35,6 +35,7 @@ def driver(**overrides: object) -> KubernetesDriver:
     instance.in_cluster = False
     instance.run_id = None
     instance._service_aliases = {}  # pylint: disable=protected-access
+    instance._pod_uids = {}
     for key, value in overrides.items():
         setattr(instance, key, value)
     return instance

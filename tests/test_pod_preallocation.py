@@ -10,7 +10,7 @@ from manager.driver.kubernetes import START_GATE
 from manager.engine.configuration import ScenarioConfig, WalletConfig
 from manager.engine.joinmarket_engine import JoinmarketEngine
 from manager.engine.wasabi_engine import WasabiEngine
-from manager.exceptions import KubernetesResourceQuotaError, StartupError
+from manager.exceptions import KubernetesResourceQuotaError, PodReservationError, StartupError
 from tests.test_kubernetes_driver_contract import driver
 
 
@@ -36,7 +36,9 @@ def cluster(monkeypatch):
 
     api.create_namespaced_pod.side_effect = create
     api.create_namespaced_service.return_value = SimpleNamespace(spec=SimpleNamespace(cluster_ip="10.0.0.1"))
-    api.read_namespaced_pod_status.return_value.status.pod_ip = "10.0.0.2"
+    api.read_namespaced_pod_status.side_effect = lambda name, namespace: SimpleNamespace(
+        metadata=SimpleNamespace(uid=name + "-uid"), status=SimpleNamespace(pod_ip="10.0.0.2"),
+    )
     return instance
 
 
@@ -201,6 +203,37 @@ def test_sysctl_retry_keeps_the_service_referenced_by_joinmarket_wallets(cluster
     api.read_namespaced_service.assert_not_called()
     replacement = api.create_namespaced_pod.call_args.kwargs["body"]["spec"]
     assert "schedulingGates" not in replacement and "securityContext" not in replacement
+
+
+def test_ip_from_a_replacement_pod_is_not_accepted(cluster):
+    spec = engine_for(cluster).btc_node_container()
+    cluster.preallocate([spec])
+    cluster.client.read_namespaced_pod_status.side_effect = [
+        SimpleNamespace(metadata=SimpleNamespace(uid="other"), status=SimpleNamespace(pod_ip="10.1.0.3"))
+    ]
+    with pytest.raises(PodReservationError):
+        spec.start(cluster)
+
+
+def test_sysctl_delete_conflict_cannot_trigger_an_unconditional_wallet_retry(cluster):
+    engine = engine_for(cluster)
+    engine.scenario.wallets = engine.scenario.wallets[:1]
+    specs = [engine.btc_node_container(), *engine.engine_containers()]
+    cluster.preallocate(specs)
+    engine.wasabi_service_env = Mock(return_value=specs[-1].options["env"])
+    api = cluster.client
+    cluster._wait_for_pod_ip = Mock(side_effect=StartupError("SysctlForbidden"))
+    api.delete_namespaced_pod.side_effect = ApiException(status=409)
+    api.read_namespaced_pod.side_effect = ApiException(status=404)
+    api.read_namespaced_service.side_effect = ApiException(status=404)
+    with patch("manager.engine.engine_base.sleep"), patch("manager.engine.wasabi_engine.sleep"), pytest.raises(PodReservationError):
+        engine.start_clients(engine.scenario.wallets)
+    api.delete_namespaced_pod.assert_called_once()
+    assert api.delete_namespaced_pod.call_args.kwargs["body"]["preconditions"]["uid"] == (
+        cluster.resource_name(specs[-1].name) + "-uid"
+    )
+    api.delete_namespaced_service.assert_not_called()
+    assert api.create_namespaced_pod.call_count == len(specs)
 
 
 @pytest.mark.parametrize("version", ["2.6.0", "joinmarket"])
