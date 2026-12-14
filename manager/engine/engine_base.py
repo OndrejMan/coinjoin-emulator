@@ -152,6 +152,10 @@ class EngineBase:
         self.start_engine_infrastructure()
         self.start_distributor()
 
+    def engine_containers(self):
+        """Yield the services and wallets in dependency order, without starting them."""
+        raise NotImplementedError
+
     def btc_node_container(self):
         node_volumes = None
         # bitcoind creates <datadir>/regtest with mode 0700, so the image's own

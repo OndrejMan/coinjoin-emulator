@@ -187,6 +187,22 @@ class WasabiEngine(EngineBase):
         if self.runs_coordinator():
             self.start_wasabi_coordinator()
 
+    def engine_containers(self):
+        # An in-cluster endpoint is a deterministic Service name. It does not
+        # depend on an IP, readiness probe or a wallet having been funded.
+        address = self.driver.service_address
+        node = self.args.btc_node_ip or address("btc-node")
+        env = {"ADDR_BTC_NODE": node}
+        if self.runs_backend():
+            yield self.backend_container(node)
+            env["ADDR_WASABI_BACKEND"] = self.args.wasabi_backend_ip or address("wasabi-backend")
+        if self.runs_coordinator():
+            yield self.coordinator_container(node)
+            env["ADDR_WASABI_COORDINATOR"] = address("wasabi-coordinator")
+        yield self.distributor_container(env)
+        for idx, wallet in enumerate(self.scenario.wallets):
+            yield self.client_container(idx, wallet, env, report_ignored=False)
+
     def backend_container(self, node):
         return ContainerSpec(
             "wasabi-backend",
@@ -379,7 +395,11 @@ class WasabiEngine(EngineBase):
             stop=stop,
         )
 
-    def client_container(self, idx: int, wallet: WalletConfig, service_env):
+    def client_container(self, idx: int, wallet: WalletConfig, service_env, *, report_ignored=True):
+        def warn(message):
+            if report_ignored:
+                print(message)
+
         version = wallet.version or self.scenario.default_version
 
         wasabi_config = wallet.wasabi
@@ -392,13 +412,13 @@ class WasabiEngine(EngineBase):
 
         if anon_score_target is not None and version_below(version, "2.0.3"):
             anon_score_target = None
-            print(
+            warn(
                 f"Anon Score Target is ignored for wallet {idx} as it is curently supported only for version 2.0.3 and newer"
             )
 
         if redcoin_isolation is not None and version_below(version, "2.0.3"):
             redcoin_isolation = None
-            print(
+            warn(
                 f"Redcoin isolation is ignored for wallet {idx} as it is curently supported only for version 2.0.3 and newer"
             )
 
@@ -407,7 +427,7 @@ class WasabiEngine(EngineBase):
         if (anon_score_target is not None or redcoin_isolation is not None) and version_at_least(version, "2.6.0"):
             anon_score_target = None
             redcoin_isolation = None
-            print(
+            warn(
                 f"WARNING: Anon Score Target and redcoin isolation are ignored for wallet {idx}: the {version} client "
                 "keeps Wasabi's default profile (anon score target 10, red coin isolation on, so at most one "
                 "fresh coin per round)"

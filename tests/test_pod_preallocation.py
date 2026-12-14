@@ -52,9 +52,10 @@ def engine_for(cluster, version="2.6.0"):
     return engine
 
 
-def test_all_pods_precede_first_release_and_only_our_gate_is_removed(cluster):
-    specs = [engine_for(cluster).btc_node_container()]
-    count = len(specs)
+@pytest.mark.parametrize("version,count", [("2.0.3", 6), ("2.6.0", 7), ("latest", 6)])
+def test_all_pods_precede_first_release_and_only_our_gate_is_removed(cluster, version, count):
+    engine = engine_for(cluster, version)
+    specs = [engine.btc_node_container(), *engine.engine_containers()]
     cluster.preallocate(specs)
     api = cluster.client
     assert api.create_namespaced_pod.call_count == api.create_namespaced_service.call_count == count
@@ -72,6 +73,36 @@ def test_all_pods_precede_first_release_and_only_our_gate_is_removed(cluster):
         ]
     assert api.patch_namespaced_pod.call_count == api.create_namespaced_pod.call_count == count
     assert api.create_namespaced_service.call_count == count
+
+
+def test_wasabi_client_uses_the_prepared_service_names(cluster):
+    engine = engine_for(cluster)
+    cluster.preallocate([engine.btc_node_container(), *engine.engine_containers()])
+    engine.node = SimpleNamespace(internal_ip=cluster.service_address("btc-node"))
+    engine.backend = SimpleNamespace(internal_ip=cluster.service_address("wasabi-backend"))
+    engine.coordinator = SimpleNamespace(internal_ip=cluster.service_address("wasabi-coordinator"))
+    engine.init_wasabi_client = Mock()
+    with patch("manager.engine.wasabi_engine.sleep"):
+        assert engine.start_client(0, engine.scenario.wallets[0]) is not None
+    assert cluster.client.create_namespaced_pod.call_count == 7
+    assert cluster.client.patch_namespaced_pod.call_count == 1
+
+
+@pytest.mark.parametrize("version", ["2.0.2", "2.6.0", "latest"])
+def test_planning_does_not_repeat_wasabi_privacy_warnings(cluster, version, capsys):
+    engine = engine_for(cluster, version)
+    engine.scenario.default_anon_score_target = 7
+    engine.scenario.default_redcoin_isolation = True
+    cluster.preallocate([engine.btc_node_container(), *engine.engine_containers()])
+    engine.node = SimpleNamespace(internal_ip=cluster.service_address("btc-node"))
+    engine.backend = SimpleNamespace(internal_ip=cluster.service_address("wasabi-backend"))
+    engine.coordinator = SimpleNamespace(internal_ip=cluster.service_address("wasabi-coordinator"))
+    engine.init_wasabi_client = Mock()
+    with patch("manager.engine.wasabi_engine.sleep"):
+        assert engine.start_client(0, engine.scenario.wallets[0]) is not None
+    output = capsys.readouterr().out
+    assert output.count("ignored for wallet 0") == (2 if version == "2.0.2" else 1)
+    assert "ignored for wallet 1" not in output
 
 
 def test_cleanup_handles_only_the_current_controller_even_when_run_labels_match(cluster):
