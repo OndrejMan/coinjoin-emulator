@@ -10,7 +10,7 @@ from manager.driver.kubernetes import START_GATE
 from manager.engine.configuration import ScenarioConfig, WalletConfig
 from manager.engine.joinmarket_engine import JoinmarketEngine
 from manager.engine.wasabi_engine import WasabiEngine
-from manager.exceptions import KubernetesResourceQuotaError, PodReservationError, StartupError
+from manager.exceptions import KubernetesResourceQuotaError, PodReservationError, StartupError, StartupQuotaError
 from tests.test_kubernetes_driver_contract import driver
 from tests.test_pipeline_contract import load_entrypoint
 
@@ -110,6 +110,59 @@ def test_planning_does_not_repeat_wasabi_privacy_warnings(cluster, version, caps
     assert "ignored for wallet 1" not in output
 
 
+@pytest.mark.parametrize("logs", ["disabled", "enabled", "copy_error", "mkdir_error"])
+def test_quota_on_last_wallet_releases_batch_without_starting_anything(cluster, tmp_path, logs):
+    engine = engine_for(cluster)
+    engine.args.no_logs = logs == "disabled"
+    engine.run_log = Mock()
+    path = tmp_path / "run"
+    engine.log_run_path = Mock(return_value=str(path))
+    if logs == "copy_error":
+        engine.run_log.copy_to.side_effect = OSError("log copy failed")
+    if logs == "mkdir_error":
+        path.touch()
+    engine.prepare_images = Mock()
+    engine.start_infrastructure = Mock()
+    entrypoint = load_entrypoint()
+    entrypoint.args = engine.args
+    marker = tmp_path / "failed"
+    engine.args.controller_failed_marker = str(marker)
+    api = cluster.client
+    create = api.create_namespaced_pod.side_effect
+    accepted = []
+
+    def reject_last(body, namespace):
+        if len(accepted) == 6:
+            error = ApiException(status=403)
+            error.body = "exceeded quota: requests.cpu"
+            raise error
+        accepted.append(body["metadata"]["name"])
+        return create(body, namespace)
+
+    def owned(name, uid):
+        return SimpleNamespace(metadata=SimpleNamespace(
+            name=name, uid=uid, owner_references=[SimpleNamespace(uid="controller-uid")],
+        ))
+
+    api.create_namespaced_pod.side_effect = reject_last
+    api.list_namespaced_pod.side_effect = lambda **_: SimpleNamespace(
+        items=[owned(name, name + "-uid") for name in accepted],
+    )
+    api.list_namespaced_service.side_effect = lambda **_: SimpleNamespace(
+        items=[owned(name, "service-uid") for name in accepted],
+    )
+    assert entrypoint.run_engine(engine, cluster, engine.args) == 1
+    assert marker.is_file()
+    engine.start_infrastructure.assert_not_called()
+    api.patch_namespaced_pod.assert_not_called()
+    assert api.delete_namespaced_pod.call_count == api.delete_namespaced_service.call_count == 6
+    assert "coinjoin.owner=alice" in api.list_namespaced_pod.call_args.kwargs["label_selector"]
+    if logs in ("enabled", "copy_error"):
+        engine.run_log.copy_to.assert_called_once_with(str(path / "startup.log"))
+    else:
+        engine.run_log.copy_to.assert_not_called()
+
+
 def test_cleanup_handles_only_the_current_controller_even_when_run_labels_match(cluster):
     cluster.validate_preallocation()
     api = cluster.client
@@ -171,6 +224,76 @@ def test_standalone_wallet_retries_transient_quota_denial(cluster, version):
         engine.start_clients(engine.scenario.wallets[:1])
     engine.stop_client.assert_called_once_with(0)
     assert cluster.run.call_count == 2 and len(engine.clients) == 1
+
+
+@pytest.mark.parametrize("kind", ["pod", "service"])
+@pytest.mark.parametrize("status", [403, 422, 503])
+def test_watcher_rejection_aborts_the_whole_reservation(cluster, kind, status):
+    engine = engine_for(cluster, "joinmarket")
+    engine.prepare_images = Mock()
+    engine.start_infrastructure = Mock()
+    api = cluster.client
+    create = getattr(api, f"create_namespaced_{kind}")
+    original = create.side_effect
+
+    def reject_watcher(body, namespace):
+        if body["metadata"]["labels"]["app"] == "joinmarket-obwatch":
+            error = ApiException(status=status)
+            error.body = "exceeded quota: requests.cpu" if status == 403 else "watcher rejected"
+            raise error
+        return original(body, namespace) if original else create.return_value
+
+    create.side_effect = reject_watcher
+    with pytest.raises(StartupQuotaError if status == 403 else ApiException):
+        engine.run()
+    api.patch_namespaced_pod.assert_not_called()
+    engine.start_infrastructure.assert_not_called()
+
+
+def test_rejected_watcher_gate_stops_before_distributor_and_triggers_cleanup(cluster, tmp_path):
+    engine = engine_for(cluster, "joinmarket")
+    engine.args.download_btc_data = False
+    engine.args.controller_failed_marker = str(tmp_path / "failed")
+    engine.args.controller_done_marker = str(tmp_path / "done")
+    engine.node = Mock()
+    engine.prepare_images = Mock()
+    engine.start_btc_node = Mock()
+    engine.start_distributor = Mock()
+    engine.start_clients = Mock()
+    cluster.cleanup = Mock()
+    cluster.client.patch_namespaced_pod.side_effect = [None, ApiException(status=403)]
+    entrypoint = load_entrypoint()
+    entrypoint.args = engine.args
+    assert entrypoint.run_engine(engine, cluster, engine.args) == 1
+    assert (tmp_path / "failed").exists() and not (tmp_path / "done").exists()
+    assert cluster.client.patch_namespaced_pod.call_count == 2
+    engine.start_distributor.assert_not_called()
+    engine.start_clients.assert_not_called()
+    cluster.cleanup.assert_called_once()
+
+
+def test_admitted_watcher_failure_allows_distributor_to_start(cluster, capsys):
+    engine = engine_for(cluster, "joinmarket")
+    engine.node = Mock()
+    engine.start_btc_node = Mock()
+    engine.start_distributor = Mock()
+    cluster.preallocate([engine.btc_node_container(), *engine.engine_containers()])
+    api = cluster.client
+    watcher = cluster.resource_name("joinmarket-obwatch")
+    read_status = api.read_namespaced_pod_status.side_effect
+
+    def status(name, namespace):
+        pod = read_status(name, namespace)
+        if name == watcher:
+            pod.status = SimpleNamespace(pod_ip=None, phase="Failed", reason="Error", message="watcher exited")
+        return pod
+
+    api.read_namespaced_pod_status.side_effect = status
+    engine.start_infrastructure()
+    assert api.patch_namespaced_pod.call_args.kwargs["name"] == watcher
+    assert "watcher exited" in capsys.readouterr().out
+    assert engine.obwatch_client is None
+    engine.start_distributor.assert_called_once()
 
 
 def test_standalone_joinmarket_can_continue_without_watcher_on_quota_denial(cluster):

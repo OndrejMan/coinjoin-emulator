@@ -647,6 +647,8 @@ class EngineBase:
             self.ensure_log_run_path_available()
         self.prepare_images()
         try:
+            if getattr(self.args, "preallocate_pods", False):
+                self.driver.preallocate([self.btc_node_container(), *self.engine_containers()])
             self.start_infrastructure()
             self.fund_distributor(5000)
             self.start_clients(self.scenario.wallets)

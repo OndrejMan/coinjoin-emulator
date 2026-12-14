@@ -231,7 +231,7 @@ class JoinmarketEngine(EngineBase):
             self.start_orderbook_watch()
             print("- started orderbook watcher")
         except Exception as e:
-            if self._needs_quota_readmission(e):
+            if isinstance(e, PodReservationError) or self._needs_quota_readmission(e):
                 raise
             print(f"- could not start orderbook watcher ({e})")
 

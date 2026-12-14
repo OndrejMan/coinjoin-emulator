@@ -17,7 +17,7 @@ from manager.engine.wasabi_engine import (
     DEFAULT_ROUND_STALL_TIMEOUT,
     WasabiEngine,
 )
-from manager.exceptions import StartupError
+from manager.exceptions import StartupError, StartupQuotaError
 from manager.run_log import RunLog
 from manager.run_timezone import DEFAULT_RUN_TIMEZONE
 
@@ -117,8 +117,14 @@ def run_engine(engine, driver, args):
             return finalize_controller_marker(1)
 
     exit_code = 0
+    quota_wait = False
     try:
         engine.run()
+    except StartupQuotaError as error:
+        quota_wait = getattr(args, "preallocate_pods", False)
+        print(f"Terminating exception: {error}", file=sys.stderr, flush=True)
+        print_exception(error)
+        exit_code = 1
     except KeyboardInterrupt:
         print()
         print("KeyboardInterrupt received", flush=True)
@@ -133,6 +139,13 @@ def run_engine(engine, driver, args):
         print_exception(e)
         exit_code = 1
 
+    if quota_wait:
+        # A partial startup has no rounds. In particular do not query or
+        # download from gated Bitcoin/Wasabi pods that have never run.
+        cleanup_step("release startup resources", lambda: driver.cleanup(args.image_prefix))
+        if engine.run_log is not None and not args.no_logs:
+            cleanup_step("store startup log", lambda: store_startup_log(engine))
+        return finalize_controller_marker(exit_code)
     if exit_code:
         try:
             engine.report_infrastructure_state()
@@ -142,6 +155,12 @@ def run_engine(engine, driver, args):
     if cleanup(engine, driver, args):
         exit_code = 1
     return finalize_controller_marker(exit_code)
+
+
+def store_startup_log(engine):
+    path = engine.log_run_path()
+    os.makedirs(path, exist_ok=True)
+    engine.run_log.copy_to(os.path.join(path, "startup.log"))
 
 
 def download_btc_data(node, driver, dest_path, download_path):
