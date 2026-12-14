@@ -24,6 +24,20 @@ def parse(*argv: str):
     return load_entrypoint().build_parser().parse_args(list(argv))
 
 
+def test_preallocation_rejects_an_unsupported_driver_before_connecting(monkeypatch, tmp_path):
+    from manager.driver import docker
+
+    marker = tmp_path / "failed"
+    monkeypatch.setenv("COINJOIN_K8S_PREALLOCATE", "1")
+    monkeypatch.setattr(sys, "argv", [str(ENTRYPOINT), "run", "--controller-failed-marker", str(marker)])
+    driver = Mock(side_effect=AssertionError("unexpected driver construction"))
+    monkeypatch.setattr(docker, "DockerDriver", driver)
+    with pytest.raises(SystemExit) as error:
+        runpy.run_path(str(ENTRYPOINT), run_name="__main__")
+    assert error.value.code != 0 and marker.is_file()
+    driver.assert_not_called()
+
+
 @pytest.mark.parametrize("in_cluster", [False, True])
 @pytest.mark.parametrize("service_host", [None, "10.43.0.1"])
 def test_driver_mode_is_selected_only_by_the_explicit_flag(monkeypatch, in_cluster, service_host):

@@ -375,6 +375,11 @@ def build_parser():
         default="",
         help="Write this marker when the emulation or artifact collection fails.",
     )
+    run_subparser.add_argument(
+        "--preallocate-pods", action="store_true",
+        default=os.getenv("COINJOIN_K8S_PREALLOCATE") == "1",
+        help="Create all Kubernetes pods with scheduling gates before starting the first service.",
+    )
     add_run_timeouts(run_subparser)
     run_subparser.add_argument("--proxy", type=str, default="")
     run_subparser.add_argument("--namespace", type=str, default="coinjoin")
@@ -404,6 +409,10 @@ def build_parser():
 if __name__ == "__main__":
     parser = build_parser()
     args = parser.parse_args()
+
+    if getattr(args, "preallocate_pods", False) and args.driver != "kubernetes":
+        print("Pod preallocation requires --driver kubernetes", file=sys.stderr, flush=True)
+        sys.exit(finalize_controller_marker(1))
 
     if args.command == "genscen":
         manager.commands.genscen.handler(args)
