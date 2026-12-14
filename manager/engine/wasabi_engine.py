@@ -379,12 +379,9 @@ class WasabiEngine(EngineBase):
             stop=stop,
         )
 
-    def start_client(self, idx: int, wallet: WalletConfig | None = None):
-        if wallet is None:
-            raise ValueError("wallet parameter is required")
+    def client_container(self, idx: int, wallet: WalletConfig, service_env):
         version = wallet.version or self.scenario.default_version
 
-        service_env = self.wasabi_service_env()
         wasabi_config = wallet.wasabi
         anon_score_target = (
             wasabi_config.anon_score_target if wasabi_config else self.scenario.default_anon_score_target
@@ -428,16 +425,24 @@ class WasabiEngine(EngineBase):
         client_env = {key: value for key, value in optional_env.items() if value is not None}
 
         legacy = version_below(version, "2.0.4")
+        return ContainerSpec(
+            name,
+            f"{self.args.image_prefix}wasabi-client:{version}",
+            env=client_env,
+            ports={37128: 37132 + idx},
+            cpu=0.3 if legacy else 0.1,
+            memory=1024 if legacy else 768,
+        )
+
+    def start_client(self, idx: int, wallet: WalletConfig | None = None):
+        if wallet is None:
+            raise ValueError("wallet parameter is required")
+        version = wallet.version or self.scenario.default_version
+        spec = self.client_container(idx, wallet, self.wasabi_service_env())
+        name = spec.name
         sleep(random.random() * 3)
         try:
-            ip, manager_ports, route = self.driver.run(
-                name,
-                f"{self.args.image_prefix}wasabi-client:{version}",
-                env=client_env,
-                ports={37128: 37132 + idx},
-                cpu=0.3 if legacy else 0.1,
-                memory=1024 if legacy else 768,
-            )
+            ip, manager_ports, route = spec.start(self.driver)
         except Exception as e:
             print(f"- could not start {name} ({e})")
             return None
