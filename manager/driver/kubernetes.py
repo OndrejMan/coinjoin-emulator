@@ -18,7 +18,7 @@ from kubernetes import client, config
 from kubernetes.client.exceptions import ApiException
 from kubernetes.stream import stream
 
-from manager.exceptions import KubernetesResourceQuotaError, StartupError
+from manager.exceptions import KubernetesResourceQuotaError, PodReservationError, StartupError
 
 from . import RESERVED_PORT_RANGE, RESERVED_PORTS_SYSCTL, ContainerSpec, Driver
 
@@ -423,7 +423,15 @@ class KubernetesDriver(Driver):
         expected = dict(spec.options)
         actual = dict(kwargs, env=env, ports=ports, cpu=cpu, memory=memory, run_as_user=run_as_user)
         if image != spec.image or any(actual.get(k) != expected.get(k) for k in actual.keys() | expected.keys()):
-            raise StartupError(f"Launch definition differs from the reserved pod {name}")
+            raise PodReservationError(f"Launch definition differs from the reserved pod {name}")
+        try:
+            self._open_gate(name, uid, index)
+        except Exception as error:
+            raise PodReservationError(f"Could not release reserved pod {name}: {error}") from error
+        del self._prepared[name]
+        return manifest, uid
+
+    def _open_gate(self, name, uid, index):
         # A concurrent deletion/replacement must never open somebody else's gate.
         path = f"/spec/schedulingGates/{index}"
         self.client.patch_namespaced_pod(
@@ -434,8 +442,6 @@ class KubernetesDriver(Driver):
                 {"op": "remove", "path": path},
             ],
         )
-        del self._prepared[name]
-        return manifest, uid
 
     def run(
         self,

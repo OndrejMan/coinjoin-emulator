@@ -18,6 +18,7 @@ from manager.engine.base.manifest import ProducerLabelEvidence
 from manager.engine.configuration import ScenarioConfig, WalletConfig, WasabiConfig
 from manager.engine.engine_base import EngineBase
 from manager.engine.postmix_spends import PostmixSpendSchedule
+from manager.exceptions import PodReservationError
 from manager.wasabi_backend_factory import (
     BackendArchitecture,
     create_backend,
@@ -464,7 +465,7 @@ class WasabiEngine(EngineBase):
         try:
             ip, manager_ports, route = spec.start(self.driver)
         except Exception as e:
-            if self._needs_quota_readmission(e):
+            if isinstance(e, PodReservationError) or self._needs_quota_readmission(e):
                 raise
             print(f"- could not start {name} ({e})")
             return None

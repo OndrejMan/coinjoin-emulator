@@ -28,6 +28,7 @@ from manager.engine.joinmarket.round_confirmation import (
 )
 from manager.engine.joinmarket.round_event_record import RoundEvent, RoundEventRecord
 from manager.engine.postmix_spends import PostmixSpendSchedule
+from manager.exceptions import PodReservationError
 from manager.wasabi_clients.joinmarket_clients.joinmarket_client_base import JoinMarketClientServer
 from manager.wasabi_clients.joinmarket_clients.joinmarket_clients import OrderbookWatchClient
 
@@ -498,7 +499,7 @@ class JoinmarketEngine(EngineBase):
             ip, client_node_ports, route = self.wallet_container(name, port).start(self.driver)
             print(f"Started joinmarket-client-server: {name}")
         except Exception as e:
-            if self._needs_quota_readmission(e):
+            if isinstance(e, PodReservationError) or self._needs_quota_readmission(e):
                 raise
             print(f"- error starting {name}: {e}")
             return None

@@ -201,3 +201,30 @@ def test_sysctl_retry_keeps_the_service_referenced_by_joinmarket_wallets(cluster
     api.read_namespaced_service.assert_not_called()
     replacement = api.create_namespaced_pod.call_args.kwargs["body"]["spec"]
     assert "schedulingGates" not in replacement and "securityContext" not in replacement
+
+
+@pytest.mark.parametrize("version", ["2.6.0", "joinmarket"])
+@pytest.mark.parametrize("failure", ["patch", "definition"])
+def test_failed_reservation_is_not_a_wallet_retry(cluster, version, failure):
+    engine = engine_for(cluster, version)
+    engine.scenario.wallets = engine.scenario.wallets[:1]
+    engine.create_core_wallet = Mock()
+    engine.wasabi_service_env = Mock(return_value={
+        "ADDR_BTC_NODE": cluster.service_address("btc-node"),
+        "ADDR_WASABI_BACKEND": cluster.service_address("wasabi-backend"),
+        "ADDR_WASABI_COORDINATOR": cluster.service_address("wasabi-coordinator"),
+    })
+    specs = [engine.btc_node_container(), *engine.engine_containers()]
+    cluster.preallocate(specs)
+    if failure == "patch":
+        cluster.client.patch_namespaced_pod.side_effect = ApiException(status=422)
+    else:
+        engine.args.image_prefix = "changed/"
+    engine.stop_client = Mock()
+    with patch("manager.engine.engine_base.sleep"), patch("manager.engine.wasabi_engine.sleep"), pytest.raises(StartupError):
+        engine.start_clients(engine.scenario.wallets)
+    engine.stop_client.assert_not_called()
+    assert specs[-1].name in cluster._prepared
+    assert cluster.client.create_namespaced_pod.call_count == len(specs)
+    assert cluster.client.patch_namespaced_pod.call_count == (failure == "patch")
+    cluster.client.read_namespaced_pod.assert_not_called()
