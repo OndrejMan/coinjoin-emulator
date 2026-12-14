@@ -159,6 +159,7 @@ def _format_pod_status(status):
 
 class KubernetesDriver(Driver):
     _prepared: dict[str, tuple[ContainerSpec, dict, str, int]] | None = None
+    _preallocation_uid: str | None = None
 
     def __init__(self, namespace="coinjoin", reuse_namespace=False, pull_secret_path=None, in_cluster=False,
                  run_id=None):
@@ -304,6 +305,8 @@ class KubernetesDriver(Driver):
         selector = f"{MANAGED_BY_LABEL}={MANAGED_BY_VALUE}"
         if self.run_id:
             selector += f",{RUN_ID_LABEL}={self.run_id}"
+        if self._preallocation_uid and (owner := os.environ.get(OWNER_ENV, "").strip()):
+            selector += f",{OWNER_LABEL}={owner}"
         return selector
 
     def build_pod_manifest(self, name, image, env, ports, cpu, memory,
@@ -380,6 +383,7 @@ class KubernetesDriver(Driver):
         owner = self.owner_reference()
         if not (self.reuse_namespace and self.run_id and owner):
             raise StartupError("Pod preallocation requires a run-scoped in-cluster controller")
+        self._preallocation_uid = owner["uid"]
 
     def preallocate(self, containers: list[ContainerSpec]) -> None:
         """Create the real pods under quota, without scheduling any component.
@@ -797,6 +801,15 @@ class KubernetesDriver(Driver):
             raise RuntimeError(f"{action} failed" + (f": {stderr}" if stderr else ""))
 
 
+    def _cleanup_targets(self, items):
+        for item in items:
+            meta = item.metadata
+            if not self._preallocation_uid:
+                yield meta.name, {}
+            elif meta.uid and any(ref.uid == self._preallocation_uid for ref in meta.owner_references or []):
+                # The name can be reused between the list and the delete.
+                yield meta.name, {"body": {"preconditions": {"uid": meta.uid}}}
+
     def cleanup(self, image_prefix=""):
         # without this, the cleaunup fails because of open websocket channel from log gathering
         # but when the fresh client is created, the log gathering fails...
@@ -814,21 +827,21 @@ class KubernetesDriver(Driver):
             print("Cleanup failed")
             return
 
-        for pod in pods.items:
+        for name, options in self._cleanup_targets(pods.items):
             try:
-                print(f"Deleting pod {pod.metadata.name}")
-                self.client.delete_namespaced_pod(name=pod.metadata.name, namespace=self._namespace)
-                print(f"Deleted pod {pod.metadata.name}")
+                print(f"Deleting pod {name}")
+                self.client.delete_namespaced_pod(name=name, namespace=self._namespace, **options)
+                print(f"Deleted pod {name}")
             except ApiException as e:
-                print(f"Failed to delete pod {pod.metadata.name}: {e}")
+                print(f"Failed to delete pod {name}: {e}")
         services = self.client.list_namespaced_service(namespace=self._namespace, label_selector=managed)
-        for service in services.items:
+        for name, options in self._cleanup_targets(services.items):
             try:
-                print("Deleting service", service.metadata.name)
-                self.client.delete_namespaced_service(name=service.metadata.name, namespace=self._namespace)
-                print("Deleted service", service.metadata.name)
+                print("Deleting service", name)
+                self.client.delete_namespaced_service(name=name, namespace=self._namespace, **options)
+                print("Deleted service", name)
             except ApiException as e:
-                print(f"Failed to delete service {service.metadata.name}: {e}")
+                print(f"Failed to delete service {name}: {e}")
 
         if not self.reuse_namespace:
             try:

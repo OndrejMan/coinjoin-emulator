@@ -35,6 +35,25 @@ def engine_for(cluster, version="2.6.0"):
     return engine
 
 
+def test_cleanup_handles_only_the_current_controller_even_when_run_labels_match(cluster):
+    cluster.validate_preallocation()
+    api = cluster.client
+
+    def resource(owner):
+        return SimpleNamespace(metadata=SimpleNamespace(
+            name=owner, uid="resource-uid", owner_references=[SimpleNamespace(uid=owner)],
+        ))
+
+    items = [resource("previous-controller"), resource("controller-uid")]
+    api.list_namespaced_pod.return_value.items = items
+    api.list_namespaced_service.return_value.items = items
+    cluster.cleanup()
+    for delete in (api.delete_namespaced_pod, api.delete_namespaced_service):
+        delete.assert_called_once_with(
+            name="controller-uid", namespace="coinjoin", body={"preconditions": {"uid": "resource-uid"}},
+        )
+
+
 def test_missing_gate_and_foreign_denials_are_not_capacity_waits(cluster):
     spec = engine_for(cluster).btc_node_container()
     cluster.client.create_namespaced_pod.side_effect = None
