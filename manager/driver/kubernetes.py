@@ -197,6 +197,7 @@ class KubernetesDriver(Driver):
         self.run_id = run_id
         self._service_aliases = {}
         self._pod_uids: dict[str, str] = {}
+        self._service_uids: dict[str, str] = {}
 
     def _create_image_pull_secret(self):
         secret_name = "regcred"
@@ -514,7 +515,7 @@ class KubernetesDriver(Driver):
             print(f"[WARNING] kubelet forbade {RESERVED_PORTS_SYSCTL} for pod {resource}; recreating it without it")
             if self._prepared is not None:
                 # Other reserved pods already have this Service IP in hostAliases.
-                self._delete_reserved_pod(resource)
+                self._delete_reserved(resource, pod_only=True)
                 pod_manifest["spec"].pop("schedulingGates", None)
             else:
                 self._delete(resource)
@@ -556,6 +557,10 @@ class KubernetesDriver(Driver):
         except ApiException as error:
             self._check_quota(error, "service", self.resource_name(name))
             raise
+        if self._prepared is not None:
+            if not resp.metadata.uid:
+                raise PodReservationError(f"Missing UID for Service {name}")
+            self._service_uids[self.resource_name(name)] = resp.metadata.uid
         if self.resource_name(name) != name and resp.spec.cluster_ip:
             self._service_aliases[name] = resp.spec.cluster_ip
         return resp
@@ -611,7 +616,13 @@ class KubernetesDriver(Driver):
             sleep(1)
 
     def stop(self, name):
-        self._delete(self.resource_name(name))
+        resource = self.resource_name(name)
+        if self._prepared is None:
+            self._delete(resource)
+            return
+        self._delete_reserved(resource)
+        self._prepared.pop(name, None)
+        self._service_aliases.pop(name, None)
 
     def _delete(self, name):
         """Delete the pod and service and return once the name can be reused.
@@ -631,15 +642,21 @@ class KubernetesDriver(Driver):
                 pass
         self._wait_until_gone(name)
 
-    def _delete_reserved_pod(self, name):
+    def _delete_by_uid(self, delete, name, uid):
         try:
-            self.client.delete_namespaced_pod(
-                name=name, namespace=self.namespace, body={"preconditions": {"uid": self._pod_uids[name]}},
-            )
+            delete(name=name, namespace=self.namespace, body={"preconditions": {"uid": uid}})
+        except ApiException as error:
+            if error.status != 404:
+                raise
+
+    def _delete_reserved(self, name, *, pod_only=False):
+        try:
+            self._delete_by_uid(self.client.delete_namespaced_pod, name, self._pod_uids[name])
+            if not pod_only:
+                self._delete_by_uid(self.client.delete_namespaced_service, name, self._service_uids[name])
+            self._wait_until_gone(name, pod_only=pod_only)
         except Exception as error:
-            if not isinstance(error, ApiException) or error.status != 404:
-                raise PodReservationError(f"Could not remove reserved pod {name}: {error}") from error
-        self._wait_until_gone(name, pod_only=True)
+            raise PodReservationError(f"Could not remove reservation for {name}: {error}") from error
 
     def _wait_until_gone(self, name, *, pod_only=False):
         deadline = time.monotonic() + STOP_WAIT_TIMEOUT_SECONDS
@@ -649,8 +666,8 @@ class KubernetesDriver(Driver):
             ):
                 return
             sleep(1)
-        if pod_only:
-            raise PodReservationError(f"Reserved pod {name} is still terminating after {STOP_WAIT_TIMEOUT_SECONDS}s")
+        if self._prepared is not None:
+            raise TimeoutError(f"{name} is still terminating after {STOP_WAIT_TIMEOUT_SECONDS}s")
         print(f"[WARNING] {name} is still terminating after {STOP_WAIT_TIMEOUT_SECONDS}s")
 
     def _exists(self, read, name):

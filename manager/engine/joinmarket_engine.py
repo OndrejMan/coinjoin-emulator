@@ -527,6 +527,8 @@ class JoinmarketEngine(EngineBase):
         name = f"jcs-{idx:03}"
         try:
             self.driver.stop(name)
+        except PodReservationError:
+            raise
         except Exception as e:
             print(f"- could not stop client {name}: {e}")
 

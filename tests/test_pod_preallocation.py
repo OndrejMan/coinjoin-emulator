@@ -35,7 +35,9 @@ def cluster(monkeypatch):
         )
 
     api.create_namespaced_pod.side_effect = create
-    api.create_namespaced_service.return_value = SimpleNamespace(spec=SimpleNamespace(cluster_ip="10.0.0.1"))
+    api.create_namespaced_service.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(uid="service-uid"), spec=SimpleNamespace(cluster_ip="10.0.0.1"),
+    )
     api.read_namespaced_pod_status.side_effect = lambda name, namespace: SimpleNamespace(
         metadata=SimpleNamespace(uid=name + "-uid"), status=SimpleNamespace(pod_ip="10.0.0.2"),
     )
@@ -187,15 +189,23 @@ def test_sysctl_retry_keeps_the_service_referenced_by_joinmarket_wallets(cluster
     specs = [engine.btc_node_container(), *engine.engine_containers()]
     api = cluster.client
     api.create_namespaced_service.side_effect = [
-        SimpleNamespace(spec=SimpleNamespace(cluster_ip=f"10.0.0.{i}")) for i in range(1, len(specs) + 2)
+        SimpleNamespace(metadata=SimpleNamespace(uid=f"service-{i}"), spec=SimpleNamespace(cluster_ip=f"10.0.0.{i}"))
+        for i in range(1, len(specs) + 2)
     ]
     cluster.preallocate(specs)
     wallet = api.create_namespaced_pod.call_args.kwargs["body"]
     address = next(a["ip"] for a in wallet["spec"]["hostAliases"] if name in a["hostnames"])
     api.create_namespaced_pod.side_effect = None
+    api.create_namespaced_pod.return_value.metadata.uid = "new-uid"
     api.read_namespaced_pod.side_effect = ApiException(status=404)
     api.read_namespaced_service.side_effect = ApiException(status=404)
-    cluster._wait_for_pod_ip = Mock(side_effect=[StartupError("SysctlForbidden"), "10.1.0.2"])
+    api.read_namespaced_pod_status.side_effect = [
+        SimpleNamespace(
+            metadata=SimpleNamespace(uid=cluster.resource_name(name) + "-uid"),
+            status=SimpleNamespace(pod_ip=None, phase="Failed", reason="SysctlForbidden", message=""),
+        ),
+        SimpleNamespace(metadata=SimpleNamespace(uid="new-uid"), status=SimpleNamespace(pod_ip="10.1.0.2")),
+    ]
     next(spec for spec in specs if spec.name == name).start(cluster)
     assert cluster._service_aliases[name] == address
     assert api.create_namespaced_service.call_count == len(specs)
@@ -203,6 +213,26 @@ def test_sysctl_retry_keeps_the_service_referenced_by_joinmarket_wallets(cluster
     api.read_namespaced_service.assert_not_called()
     replacement = api.create_namespaced_pod.call_args.kwargs["body"]["spec"]
     assert "schedulingGates" not in replacement and "securityContext" not in replacement
+    cluster.stop(name)
+    assert api.delete_namespaced_pod.call_args.kwargs["body"]["preconditions"]["uid"] == "new-uid"
+    expected_service_uid = "service-1" if name == "btc-node" else "service-2"
+    assert api.delete_namespaced_service.call_args.kwargs["body"]["preconditions"]["uid"] == expected_service_uid
+
+
+@pytest.mark.parametrize("kind", ["pod", "service"])
+def test_stop_refuses_to_delete_a_replacement(cluster, kind):
+    spec = engine_for(cluster).btc_node_container()
+    cluster.preallocate([spec])
+    spec.start(cluster)
+    api = cluster.client
+    api.read_namespaced_pod.side_effect = ApiException(status=404)
+    api.read_namespaced_service.side_effect = ApiException(status=404)
+    delete = getattr(api, f"delete_namespaced_{kind}")
+    delete.side_effect = ApiException(status=409)
+    with pytest.raises(PodReservationError):
+        cluster.stop(spec.name)
+    delete.assert_called_once()
+    assert delete.call_args.kwargs["body"]["preconditions"]["uid"]
 
 
 def test_ip_from_a_replacement_pod_is_not_accepted(cluster):
