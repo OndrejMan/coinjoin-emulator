@@ -24,6 +24,7 @@ kubectl -n gate-smoke wait resourcequota/budget --for=jsonpath='{.status.hard}' 
 timeout 140 .venv/bin/python -B - <<'PY'
 import os
 import time
+from unittest.mock import patch
 from manager.driver import ContainerSpec
 from manager.driver.kubernetes import KubernetesDriver, START_GATE
 from manager.exceptions import KubernetesResourceQuotaError
@@ -76,7 +77,28 @@ except KubernetesResourceQuotaError:
 
 driver = KubernetesDriver(ns, reuse_namespace=True, run_id="gates")
 driver.in_cluster = True
-driver.preallocate([first, second])
+driver.preallocate([third])
+assert gated(third)
+driver.stop(third.name)
+wait_for(lambda: usage() == "10m")
+assert not api.list_namespaced_service(ns).items
+print("Stopped a gated component and recovered its quota and Service.")
+
+driver = KubernetesDriver(ns, reuse_namespace=True, run_id="gates")
+driver.in_cluster = True
+create = driver.client.create_namespaced_pod
+
+def admit_with_extra_gate(body, namespace):
+    if body["metadata"]["name"] == driver.resource_name(second.name):
+        body["spec"]["schedulingGates"].insert(0, {"name": "example.org/wait"})
+    return create(body=body, namespace=namespace)
+
+with patch.object(driver.client, "create_namespaced_pod", side_effect=admit_with_extra_gate):
+    driver.preallocate([first, second])
+assert pod(second).spec.scheduling_gates[0].name == "example.org/wait"
+api.patch_namespaced_pod(driver.resource_name(second.name), ns, [
+    {"op": "remove", "path": "/spec/schedulingGates/0"},
+])
 assert gated(first) and gated(second)
 uids = [pod(item).metadata.uid for item in (first, second)]
 first.start(driver)
@@ -85,5 +107,5 @@ second.start(driver)
 wait_for(lambda: all(pod(item).status.phase == "Running" for item in (first, second)))
 assert uids == [pod(item).metadata.uid for item in (first, second)]
 assert usage() == "90m"
-print("Both pods running, same UIDs, no quota handoff.")
+print("Both pods running after a gate shift, same UIDs, no quota handoff.")
 PY
