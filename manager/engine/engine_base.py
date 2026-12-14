@@ -11,6 +11,7 @@ from time import sleep
 from zoneinfo import ZoneInfo
 
 from manager.btc_node import BtcNode
+from manager.driver import ContainerSpec
 from manager.engine.base.manifest import write_producer_label_manifest
 from manager.engine.configuration import FundConfig, ScenarioConfig, WalletConfig
 from manager.exceptions import RpcError
@@ -151,7 +152,7 @@ class EngineBase:
         self.start_engine_infrastructure()
         self.start_distributor()
 
-    def start_btc_node(self):
+    def btc_node_container(self):
         node_volumes = None
         # bitcoind creates <datadir>/regtest with mode 0700, so the image's own
         # user would leave a shared datadir unreadable for whoever runs the
@@ -168,7 +169,7 @@ class EngineBase:
         if initial_block_count:
             btc_node_env["COINJOIN_INITIAL_BLOCK_COUNT"] = initial_block_count
 
-        btc_node_ip, btc_node_ports, route = self.driver.run(
+        return ContainerSpec(
             "btc-node",
             self.image_ref("btc-node"),
             ports={18443: 18443, 18444: 18444},
@@ -182,6 +183,8 @@ class EngineBase:
             run_as_group=storage_gid,
         )
 
+    def start_btc_node(self):
+        btc_node_ip, btc_node_ports, route = self.btc_node_container().start(self.driver)
         print(btc_node_ip, btc_node_ports)
         node_host, node_port = self.service_endpoint(btc_node_ip, 18443, btc_node_ports, route)
         self.node = BtcNode(
