@@ -440,16 +440,19 @@ class KubernetesDriver(Driver):
             self._service_aliases[name] = resp.spec.cluster_ip
         return resp
 
+    def _check_quota(self, error, kind, name):
+        details = str(getattr(error, "body", "") or error)
+        if error.status == 403 and "exceeded quota" in details.lower():
+            raise KubernetesResourceQuotaError(
+                f"Kubernetes quota rejected {kind} {name} in namespace {self.namespace}: {details}"
+            ) from error
+
     def _create_pod(self, name, pod_manifest):
         try:
             self.client.create_namespaced_pod(body=pod_manifest, namespace=self.namespace)
             return
         except ApiException as error:
-            details = str(getattr(error, "body", "") or error)
-            if error.status == 403 and "exceeded quota" in details.lower():
-                raise KubernetesResourceQuotaError(
-                    f"Kubernetes quota rejected pod {name} in namespace {self.namespace}: {details}"
-                ) from error
+            self._check_quota(error, "pod", name)
             if not _is_sysctl_rejection(error) or not _strip_reserved_ports_sysctl(pod_manifest):
                 raise
             print(f"[WARNING] API server rejected {RESERVED_PORTS_SYSCTL} for pod {name}; starting it without it")
