@@ -23,6 +23,8 @@ from manager.exceptions import KubernetesResourceQuotaError, PodReservationError
 from . import RESERVED_PORT_RANGE, RESERVED_PORTS_SYSCTL, ContainerSpec, Driver
 
 START_GATE = "coinjoin.io/await-start"
+GATE_TIMEOUT_SECONDS = 30
+GATE_REQUEST_SECONDS = 10
 POD_IP_WAIT_TIMEOUT_SECONDS = int(os.environ.get("COINJOIN_K8S_POD_IP_TIMEOUT", "1800"))
 DOWNLOAD_TIMEOUT_SECONDS = int(os.environ.get("COINJOIN_K8S_DOWNLOAD_TIMEOUT", "1800"))
 UPLOAD_TIMEOUT_SECONDS = int(os.environ.get("COINJOIN_K8S_UPLOAD_TIMEOUT", "120"))
@@ -95,6 +97,14 @@ OWNER_ENV = "COINJOIN_RUN_OWNER"
 LABEL_VALUE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?")
 MAX_RESOURCE_NAME_LENGTH = 63
 RUN_SUFFIX_LENGTH = 16
+
+
+def _gate_timeout(deadline):
+    """Leave time for a confirming read if the PATCH response is lost."""
+    remaining = min(GATE_REQUEST_SECONDS, deadline - time.monotonic())
+    if remaining <= 0:
+        raise PodReservationError("Scheduling gate deadline expired")
+    return remaining / 3, 2 * remaining / 3
 
 
 def _strip_reserved_ports_sysctl(pod_manifest):
@@ -424,28 +434,32 @@ class KubernetesDriver(Driver):
         actual = dict(kwargs, env=env, ports=ports, cpu=cpu, memory=memory, run_as_user=run_as_user)
         if image != spec.image or any(actual.get(k) != expected.get(k) for k in actual.keys() | expected.keys()):
             raise PodReservationError(f"Launch definition differs from the reserved pod {name}")
+        deadline = time.monotonic() + GATE_TIMEOUT_SECONDS
         try:
-            self._open_gate(name, uid, index)
+            self._open_gate(name, uid, index, deadline)
         except Exception as error:
             rejected = isinstance(error, ApiException) and 400 <= (error.status or 0) < 500
-            if rejected or not self._confirmed_release(name, uid):
+            if rejected or not self._confirmed_release(name, uid, deadline):
                 raise PodReservationError(f"Could not release reserved pod {name}: {error}") from error
         del self._prepared[name]
         return manifest, uid
 
-    def _confirmed_release(self, name, uid):
+    def _confirmed_release(self, name, uid, deadline):
         """A lost PATCH response can still mean the original pod was released."""
         try:
-            pod = self.client.read_namespaced_pod(name=self.resource_name(name), namespace=self.namespace)
+            pod = self.client.read_namespaced_pod(
+                name=self.resource_name(name), namespace=self.namespace, _request_timeout=_gate_timeout(deadline),
+            )
         except Exception as error:
             raise PodReservationError(f"Could not confirm release of {name}: {error}") from error
         return pod.metadata.uid == uid and all(g.name != START_GATE for g in pod.spec.scheduling_gates or [])
 
-    def _open_gate(self, name, uid, index):
+    def _open_gate(self, name, uid, index, deadline):
         # A concurrent deletion/replacement must never open somebody else's gate.
         path = f"/spec/schedulingGates/{index}"
         self.client.patch_namespaced_pod(
             name=self.resource_name(name), namespace=self.namespace,
+            _request_timeout=_gate_timeout(deadline),
             body=[
                 {"op": "test", "path": "/metadata/uid", "value": uid},
                 {"op": "test", "path": path + "/name", "value": START_GATE},

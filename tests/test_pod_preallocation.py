@@ -246,3 +246,26 @@ def test_lost_patch_response_requires_confirmation_on_the_original_pod(cluster, 
             spec.start(cluster)
     assert (spec.name not in cluster._prepared) == released
     cluster.client.create_namespaced_pod.assert_called_once()
+
+
+@pytest.mark.parametrize("elapsed", [28, 31])
+def test_gate_confirmation_shares_the_patch_deadline(cluster, elapsed):
+    spec = engine_for(cluster).btc_node_container()
+    cluster.preallocate([spec])
+    api = cluster.client
+    with patch("manager.driver.kubernetes.time.monotonic", return_value=0) as clock:
+        def lose_response(**kwargs):
+            clock.return_value = elapsed
+            raise TimeoutError()
+
+        api.patch_namespaced_pod.side_effect = lose_response
+        api.read_namespaced_pod.side_effect = TimeoutError()
+        with pytest.raises(StartupError):
+            spec.start(cluster)
+    connect, read = api.patch_namespaced_pod.call_args.kwargs["_request_timeout"]
+    assert 0 < connect and 0 < read and connect + read < 30
+    if elapsed < 30:
+        connect, read = api.read_namespaced_pod.call_args.kwargs["_request_timeout"]
+        assert 0 < connect and 0 < read and connect + read <= 30 - elapsed
+    else:
+        api.read_namespaced_pod.assert_not_called()
