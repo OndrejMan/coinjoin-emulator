@@ -7,6 +7,7 @@ import os
 import random
 import shutil
 import time
+from threading import Event, Lock
 from time import sleep
 from zoneinfo import ZoneInfo
 
@@ -54,6 +55,8 @@ def _has_fidelity_bond(wallet):
 
 
 class EngineBase:
+    _wallet_start_cancelled: Event | None = None
+
     def __init__(self, args, driver, log_src_path):
         self.args = args
         self.driver = driver
@@ -220,6 +223,33 @@ class EngineBase:
         """Only a preallocated run can hand a quota refusal back to the conductor."""
         return isinstance(error, KubernetesResourceQuotaError) and getattr(self.args, "preallocate_pods", False)
 
+    def _start_wallet_batch(self, pool, wallets):
+        if not getattr(self.args, "preallocate_pods", False):
+            return pool.starmap(self.start_client, wallets)
+
+        # starmap drains the queue before it reports an exception. Let in-flight
+        # calls finish, skip unstarted wallets and propagate the first failure.
+        first_failure = Lock()
+        cancelled = Event()
+
+        def start(idx, wallet):
+            if cancelled.is_set():
+                return None
+            try:
+                return self.start_client(idx, wallet)
+            except Exception:
+                with first_failure:
+                    if cancelled.is_set():
+                        return None
+                    cancelled.set()
+                raise
+
+        self._wallet_start_cancelled = cancelled
+        try:
+            return pool.starmap(start, wallets)
+        finally:
+            self._wallet_start_cancelled = None
+
     def _start_classified_wallets(self, pool, wallet_list, fb_batch_size=5, fb_batch_delay=15):
         """
         Start a list of (idx, wallet) tuples with smart batching:
@@ -242,7 +272,7 @@ class EngineBase:
 
         # Start regular wallets in parallel (fast)
         if regular_wallets:
-            regular_clients = pool.starmap(self.start_client, regular_wallets)
+            regular_clients = self._start_wallet_batch(pool, regular_wallets)
             for (idx, _), client in zip(regular_wallets, regular_clients):
                 results[idx] = client
 
@@ -252,7 +282,7 @@ class EngineBase:
                 batch_end = min(batch_start + fb_batch_size, len(fb_wallets))
                 batch = fb_wallets[batch_start:batch_end]
 
-                batch_clients = pool.starmap(self.start_client, batch)
+                batch_clients = self._start_wallet_batch(pool, batch)
                 for (idx, _), client in zip(batch, batch_clients):
                     results[idx] = client
 

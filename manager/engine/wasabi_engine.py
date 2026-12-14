@@ -462,6 +462,8 @@ class WasabiEngine(EngineBase):
         spec = self.client_container(idx, wallet, self.wasabi_service_env())
         name = spec.name
         sleep(random.random() * 3)
+        if self._wallet_start_cancelled is not None and self._wallet_start_cancelled.is_set():
+            return None
         try:
             ip, manager_ports, route = spec.start(self.driver)
         except Exception as e:

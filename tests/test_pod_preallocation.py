@@ -1,6 +1,7 @@
 """Quota is taken by the final pods, before the first service starts."""
 
 import re
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -511,6 +512,48 @@ def test_failed_reservation_is_not_a_wallet_retry(cluster, version, failure):
     assert cluster.client.create_namespaced_pod.call_count == len(specs)
     assert cluster.client.patch_namespaced_pod.call_count == (failure == "patch")
     cluster.client.read_namespaced_pod.assert_not_called()
+
+
+@pytest.mark.parametrize("version", ["2.6.0", "joinmarket"])
+@pytest.mark.parametrize("failure", [PodReservationError, KubernetesResourceQuotaError])
+def test_fatal_wallet_error_stops_queued_and_preparing_wallets(cluster, version, failure):
+    engine = engine_for(cluster, version)
+    engine.scenario.wallets *= 2
+    specs = [engine.btc_node_container(), *engine.engine_containers()]
+    cluster.preallocate(specs)
+    engine.wasabi_service_env = Mock(return_value=specs[-1].options["env"])
+    preparing = Event()
+    started = []
+    original = engine.start_client
+    error = failure("first failure")
+
+    def start(index, wallet):
+        started.append(index)
+        if index == 0:
+            assert preparing.wait(3)
+            raise error
+        return original(index, wallet)
+
+    def pause_before_launch(_):
+        preparing.set()
+        assert engine._wallet_start_cancelled.wait(3)
+
+    engine.start_client = start
+    engine.create_core_wallet = pause_before_launch
+    engine.stop_client = Mock()
+    cluster.client.patch_namespaced_pod.side_effect = AssertionError("unexpected release")
+    with (
+        patch("os.cpu_count", return_value=2),
+        patch("os.process_cpu_count", return_value=2, create=True),
+        patch("manager.engine.wasabi_engine.sleep", side_effect=pause_before_launch),
+        pytest.raises(failure) as caught,
+    ):
+        engine.start_clients(engine.scenario.wallets)
+    assert caught.value is error
+    assert sorted(started) == [0, 1]
+    cluster.client.patch_namespaced_pod.assert_not_called()
+    engine.stop_client.assert_not_called()
+    assert not engine.clients
 
 
 @pytest.mark.parametrize("status", [409, 422])

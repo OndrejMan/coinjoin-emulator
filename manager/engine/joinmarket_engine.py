@@ -495,8 +495,11 @@ class JoinmarketEngine(EngineBase):
         port = 28184 + idx
         self.create_core_wallet(name)
         try:
+            spec = self.wallet_container(name, port)
+            if self._wallet_start_cancelled is not None and self._wallet_start_cancelled.is_set():
+                return None
             print(f"Starting joinmarket-client-server: {name}")
-            ip, client_node_ports, route = self.wallet_container(name, port).start(self.driver)
+            ip, client_node_ports, route = spec.start(self.driver)
             print(f"Started joinmarket-client-server: {name}")
         except Exception as e:
             if isinstance(e, PodReservationError) or self._needs_quota_readmission(e):
