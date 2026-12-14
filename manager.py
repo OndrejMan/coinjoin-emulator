@@ -59,8 +59,10 @@ def write_controller_marker(path: str) -> None:
         return
     marker = os.path.abspath(path)
     os.makedirs(os.path.dirname(marker), exist_ok=True)
-    with open(marker, "w", encoding="utf-8") as stream:
+    # The uploader watches for the file. It must not read an empty marker.
+    with open(marker + ".tmp", "w", encoding="utf-8") as stream:
         stream.write("done\n")
+    os.replace(marker + ".tmp", marker)
 
 
 def finalize_controller_marker(exit_code: int) -> int:
