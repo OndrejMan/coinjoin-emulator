@@ -81,7 +81,7 @@ The default protocol is Wasabi. To run the simulation with Joinmarket, use the `
 
 Client exports include `data/jcs-*/joinmarket/jmwalletd.log` for CoinJoin
 analysis and `data/jcs-*/logs/*.log` for wallet ownership records. Missing
-daemon logs fail the export. Round events remain the pipeline ground truth.
+daemon logs fail the export. Round events remain the ground truth.
 
 `data/joinmarket_round_events.json` records each round's `status`:
 
@@ -149,6 +149,8 @@ before `run` (for example, `python manager.py --driver kubernetes --in-cluster r
 This selects service-account credentials and Service DNS endpoints. The manager
 does not enable this mode from `KUBERNETES_SERVICE_HOST`. A manager running outside
 the cluster with a kubeconfig should omit the flag.
+
+With `--preallocate-pods`, the manager creates all pods and Services before any pod starts.
 
 The `kubernetes` driver relies on used images being accessible publicly from [DockerHub](https://hub.docker.com/). For that, build the images in `containers` directory manually and upload them to the registry. Afterwards, specify the image prefix using `--image-prefix` option when starting the simulation.
 
