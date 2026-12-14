@@ -336,19 +336,21 @@ class WasabiEngine(EngineBase):
                 "/home/wasabi/coordinator-config.ready",
             )
 
-    def start_distributor(self):
-        distributor_env = self.wasabi_service_env()
-
+    def distributor_container(self, env):
         distributor_version = self.scenario.distributor_version or self.scenario.default_version
-        wasabi_client_distributor_ip, wasabi_client_distributor_ports, route = self.driver.run(
+        return ContainerSpec(
             "wasabi-client-distributor",
             f"{self.args.image_prefix}wasabi-client:{distributor_version}",
-            env=distributor_env,
+            env=env,
             ports={37128: 37131},
             cpu=1.0,
             memory=2048,
         )
 
+    def start_distributor(self):
+        spec = self.distributor_container(self.wasabi_service_env())
+        wasabi_client_distributor_ip, wasabi_client_distributor_ports, route = spec.start(self.driver)
+        distributor_version = self.scenario.distributor_version or self.scenario.default_version
         distributor_host, distributor_port = self.service_endpoint(
             wasabi_client_distributor_ip, 37128, wasabi_client_distributor_ports, route
         )
