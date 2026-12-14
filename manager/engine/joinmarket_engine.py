@@ -223,6 +223,8 @@ class JoinmarketEngine(EngineBase):
             self.start_orderbook_watch()
             print("- started orderbook watcher")
         except Exception as e:
+            if self._needs_quota_readmission(e):
+                raise
             print(f"- could not start orderbook watcher ({e})")
 
 
@@ -489,6 +491,8 @@ class JoinmarketEngine(EngineBase):
             ip, client_node_ports, route = self.wallet_container(name, port).start(self.driver)
             print(f"Started joinmarket-client-server: {name}")
         except Exception as e:
+            if self._needs_quota_readmission(e):
+                raise
             print(f"- error starting {name}: {e}")
             return None
 

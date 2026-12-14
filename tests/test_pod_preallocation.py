@@ -7,6 +7,7 @@ import pytest
 from kubernetes.client.exceptions import ApiException
 
 from manager.engine.configuration import ScenarioConfig, WalletConfig
+from manager.engine.joinmarket_engine import JoinmarketEngine
 from manager.engine.wasabi_engine import WasabiEngine
 from manager.exceptions import KubernetesResourceQuotaError
 from tests.test_kubernetes_driver_contract import driver
@@ -28,7 +29,7 @@ def engine_for(cluster, version="2.6.0"):
         wasabi_backend_ip="", proxy="", in_cluster=True, preallocate_pods=True, no_logs=True,
         run_id="trial", controller_done_marker="", controller_failed_marker="",
     )
-    engine = WasabiEngine(args, cluster)
+    engine = (JoinmarketEngine if version == "joinmarket" else WasabiEngine)(args, cluster)
     engine.versions = {version}
     engine.scenario = ScenarioConfig("test", 10, 0, version, [WalletConfig(funds=[1]) for _ in range(3)])
     return engine
@@ -42,3 +43,34 @@ def test_client_recreate_preserves_quota_error(cluster):
     cluster.client.create_namespaced_pod.side_effect = denied
     with patch("manager.engine.wasabi_engine.sleep"), pytest.raises(KubernetesResourceQuotaError):
         engine.start_client(0, engine.scenario.wallets[0])
+
+
+@pytest.mark.parametrize("version", ["2.6.0", "joinmarket"])
+def test_standalone_wallet_retries_transient_quota_denial(cluster, version):
+    engine = engine_for(cluster, version)
+    engine.args.preallocate_pods = False
+    engine.create_core_wallet = Mock()
+    engine.wasabi_service_env = Mock(return_value={})
+    engine.init_wasabi_client = Mock()
+    engine.stop_client = Mock()
+    cluster.run = Mock(side_effect=[KubernetesResourceQuotaError("quota"), ("wallet", {}, None)])
+    with (
+        patch("manager.engine.engine_base.sleep"),
+        patch("manager.engine.wasabi_engine.sleep"),
+        patch("manager.engine.joinmarket_engine.sleep"),
+        patch("manager.engine.joinmarket_engine.JoinMarketClientServer.from_wallet"),
+    ):
+        engine.start_clients(engine.scenario.wallets[:1])
+    engine.stop_client.assert_called_once_with(0)
+    assert cluster.run.call_count == 2 and len(engine.clients) == 1
+
+
+def test_standalone_joinmarket_can_continue_without_watcher_on_quota_denial(cluster):
+    engine = engine_for(cluster, "joinmarket")
+    engine.args.preallocate_pods = False
+    engine.node = Mock()
+    engine.start_irc_server = Mock()
+    engine.start_orderbook_watch = Mock(side_effect=KubernetesResourceQuotaError("quota"))
+    engine.start_engine_infrastructure()
+    engine.start_orderbook_watch.assert_called_once()
+    assert engine.obwatch_client is None
