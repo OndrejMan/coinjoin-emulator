@@ -16,3 +16,7 @@ class PodReservationError(StartupError):
 
 class KubernetesResourceQuotaError(CoinjoinEmulatorError):
     """Raised when Kubernetes rejects an emulator resource due to a hard quota."""
+
+
+class StartupQuotaError(KubernetesResourceQuotaError):
+    """Explicit quota denial before simulation, eligible for a fresh admission check."""

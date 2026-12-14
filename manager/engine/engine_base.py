@@ -14,7 +14,7 @@ from manager.btc_node import BtcNode
 from manager.driver import ContainerSpec
 from manager.engine.base.manifest import write_producer_label_manifest
 from manager.engine.configuration import FundConfig, ScenarioConfig, WalletConfig
-from manager.exceptions import KubernetesResourceQuotaError, RpcError
+from manager.exceptions import KubernetesResourceQuotaError, RpcError, StartupQuotaError
 from manager.run_log import RunLog
 from manager.run_timezone import DEFAULT_RUN_TIMEZONE
 
@@ -646,9 +646,12 @@ class EngineBase:
         if not getattr(self.args, "no_logs", False):
             self.ensure_log_run_path_available()
         self.prepare_images()
-        self.start_infrastructure()
-        self.fund_distributor(5000)
-        self.start_clients(self.scenario.wallets)
+        try:
+            self.start_infrastructure()
+            self.fund_distributor(5000)
+            self.start_clients(self.scenario.wallets)
+        except KubernetesResourceQuotaError as error:
+            raise StartupQuotaError(str(error)) from error
         self.validate_clients()
         time.sleep(60)
         self.prepare_invoices(self.scenario.wallets)
