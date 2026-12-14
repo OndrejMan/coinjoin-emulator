@@ -147,22 +147,25 @@ def run_engine(engine, driver, args):
         # A partial startup has no rounds. In particular do not query or
         # download from gated Bitcoin/Wasabi pods that have never run.
         cleanup_step("release startup resources", lambda: driver.cleanup(args.image_prefix))
+    else:
+        if exit_code:
+            try:
+                engine.report_infrastructure_state()
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                print(f"- could not report infrastructure state: {e}", file=sys.stderr, flush=True)
+        if cleanup(engine, driver, args):
+            exit_code = 1
+
+    if quota_wait or (exit_code and getattr(args, "preallocate_pods", False) and engine.node is None):
         if engine.run_log is not None and not args.no_logs:
             cleanup_step("store startup log", lambda: store_startup_log(engine))
-        return finalize_controller_marker(exit_code, quota_wait=True)
-    if exit_code:
-        try:
-            engine.report_infrastructure_state()
-        except Exception as e:  # pylint: disable=broad-exception-caught
-            print(f"- could not report infrastructure state: {e}", file=sys.stderr, flush=True)
-
-    if cleanup(engine, driver, args):
-        exit_code = 1
-    return finalize_controller_marker(exit_code)
+    return finalize_controller_marker(exit_code, quota_wait=quota_wait)
 
 
 def store_startup_log(engine):
     path = engine.log_run_path()
+    if os.path.exists(os.path.join(path, "coinjoin_emulator_data")):
+        return
     os.makedirs(path, exist_ok=True)
     engine.run_log.copy_to(os.path.join(path, "startup.log"))
 

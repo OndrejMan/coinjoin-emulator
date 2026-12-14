@@ -21,6 +21,7 @@ from kubernetes.stream import stream
 from manager.exceptions import KubernetesResourceQuotaError, PodReservationError, StartupError
 
 from . import RESERVED_PORT_RANGE, RESERVED_PORTS_SYSCTL, ContainerSpec, Driver
+from .kubernetes_requests import create_reserved
 
 START_GATE = "coinjoin.io/await-start"
 GATE_TIMEOUT_SECONDS = 30
@@ -531,6 +532,11 @@ class KubernetesDriver(Driver):
         port_mapping = {x.target_port: x.node_port for x in service.spec.ports}
         return pod_ip or "", port_mapping, None
 
+    def _create(self, create, manifest):
+        if self._prepared is not None:
+            return create_reserved(create, body=manifest, namespace=self.namespace)
+        return create(body=manifest, namespace=self.namespace)
+
     def _create_service(self, name, ports):
         service_manifest = {
             "apiVersion": "v1",
@@ -551,9 +557,7 @@ class KubernetesDriver(Driver):
             },
         }
         try:
-            resp = self.client.create_namespaced_service(
-                body=service_manifest, namespace=self.namespace
-            )
+            resp = self._create(self.client.create_namespaced_service, service_manifest)
         except ApiException as error:
             self._check_quota(error, "service", self.resource_name(name))
             raise
@@ -575,7 +579,7 @@ class KubernetesDriver(Driver):
     def _create_pod(self, name, pod_manifest):
         for attempt in range(2):
             try:
-                pod = self.client.create_namespaced_pod(body=pod_manifest, namespace=self.namespace)
+                pod = self._create(self.client.create_namespaced_pod, pod_manifest)
                 break
             except ApiException as error:
                 self._check_quota(error, "pod", name)

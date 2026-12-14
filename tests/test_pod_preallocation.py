@@ -183,6 +183,75 @@ def test_cleanup_handles_only_the_current_controller_even_when_run_labels_match(
         )
 
 
+def create_error(status, body, retry_after=None):
+    error = ApiException(status=status)
+    error.body = body
+    error.headers = {"Retry-After": retry_after} if retry_after is not None else {}
+    return error
+
+
+@pytest.mark.parametrize("kind", ["pod", "service"])
+@pytest.mark.parametrize("version", ["2.6.0", "joinmarket"])
+@pytest.mark.parametrize("error,delay", [
+    (create_error(409, '{"reason":"Conflict","details":{"kind":"resourcequotas"}}'), 1),
+    (create_error(429, "Too Many Requests", "5"), 5),
+])
+def test_transient_wallet_refusal_retries_only_the_rejected_create(cluster, kind, version, error, delay):
+    engine = engine_for(cluster, version)
+    specs = [engine.btc_node_container(), *engine.engine_containers()]
+    api = cluster.client
+    create = getattr(api, f"create_namespaced_{kind}")
+    original = create.side_effect
+
+    def reject_last_once(body, namespace):
+        if create.call_count == len(specs):
+            raise error
+        return original(body, namespace) if original else create.return_value
+
+    create.side_effect = reject_last_once
+    with patch("manager.driver.kubernetes_requests.sleep") as wait:
+        cluster.preallocate(specs)
+    wait.assert_called_once_with(delay)
+    assert create.call_args_list[-1] == create.call_args_list[-2]
+    assert api.create_namespaced_pod.call_count == len(specs) + (kind == "pod")
+    assert api.create_namespaced_service.call_count == len(specs) + (kind == "service")
+    api.patch_namespaced_pod.assert_not_called()
+    specs[-1].start(cluster)
+    api.patch_namespaced_pod.assert_called_once()
+
+
+@pytest.mark.parametrize("error,attempts", [
+    (create_error(409, '{"reason":"AlreadyExists","details":{"kind":"pods"}}'), 1),
+    (create_error(409, '{"reason":"Conflict","details":{"kind":"pods"}}'), 1),
+    (create_error(409, "Conflict"), 1),
+    (create_error(429, "busy", "600"), 1),
+    (create_error(429, "busy"), 4),
+    (TimeoutError("unknown result"), 1),
+])
+def test_failed_create_keeps_gates_closed_and_reports_startup_error(cluster, tmp_path, error, attempts):
+    engine = engine_for(cluster)
+    engine.args.no_logs = False
+    engine.args.download_btc_data = False
+    engine.args.controller_failed_marker = str(tmp_path / "failed")
+    engine.log_run_path = Mock(return_value=str(tmp_path))
+    engine.run_log = Mock()
+    engine.prepare_images = Mock()
+    entrypoint = load_entrypoint()
+    entrypoint.args = engine.args
+    api = cluster.client
+    api.create_namespaced_service.side_effect = error
+    api.list_namespaced_pod.return_value.items = []
+    api.list_namespaced_service.return_value.items = []
+    with patch("manager.driver.kubernetes_requests.sleep") as wait:
+        assert entrypoint.run_engine(engine, cluster, engine.args) == 1
+    assert api.create_namespaced_service.call_count == attempts
+    assert wait.call_count == attempts - 1
+    api.create_namespaced_pod.assert_called_once()
+    api.patch_namespaced_pod.assert_not_called()
+    assert "startup-quota" not in (tmp_path / "failed").read_text()
+    engine.run_log.copy_to.assert_called_once_with(str(tmp_path / "startup.log"))
+
+
 def test_missing_gate_and_foreign_denials_are_not_capacity_waits(cluster):
     spec = engine_for(cluster).btc_node_container()
     cluster.client.create_namespaced_pod.side_effect = None
