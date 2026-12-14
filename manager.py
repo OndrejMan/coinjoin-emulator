@@ -3,6 +3,7 @@ import os
 import re
 import signal
 import sys
+import uuid
 from traceback import print_exception
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -55,23 +56,26 @@ def run_id(value: str) -> str:
     return value
 
 
-def write_controller_marker(path: str) -> None:
+def write_controller_marker(path: str, message: str = "done") -> None:
     if not path:
         return
     marker = os.path.abspath(path)
     os.makedirs(os.path.dirname(marker), exist_ok=True)
     # The uploader watches for the file. It must not read an empty marker.
     with open(marker + ".tmp", "w", encoding="utf-8") as stream:
-        stream.write("done\n")
+        stream.write(message + "\n")
     os.replace(marker + ".tmp", marker)
 
 
-def finalize_controller_marker(exit_code: int) -> int:
+def finalize_controller_marker(exit_code: int, *, quota_wait: bool = False) -> int:
     done_marker = getattr(args, "controller_done_marker", "")
     failed_marker = getattr(args, "controller_failed_marker", "")
     marker = done_marker if exit_code == 0 else failed_marker
     try:
-        write_controller_marker(marker)
+        if quota_wait:
+            write_controller_marker(marker, f"startup-quota-v1:{uuid.uuid4().hex}")
+        else:
+            write_controller_marker(marker)
     except OSError as error:
         print(f"- failed to write controller marker {marker}: {error}", file=sys.stderr, flush=True)
         if exit_code == 0:
@@ -145,7 +149,7 @@ def run_engine(engine, driver, args):
         cleanup_step("release startup resources", lambda: driver.cleanup(args.image_prefix))
         if engine.run_log is not None and not args.no_logs:
             cleanup_step("store startup log", lambda: store_startup_log(engine))
-        return finalize_controller_marker(exit_code)
+        return finalize_controller_marker(exit_code, quota_wait=True)
     if exit_code:
         try:
             engine.report_infrastructure_state()

@@ -1,5 +1,6 @@
 """Quota is taken by the final pods, before the first service starts."""
 
+import re
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -152,7 +153,7 @@ def test_quota_on_last_wallet_releases_batch_without_starting_anything(cluster, 
         items=[owned(name, "service-uid") for name in accepted],
     )
     assert entrypoint.run_engine(engine, cluster, engine.args) == 1
-    assert marker.is_file()
+    assert re.fullmatch("startup-quota-v1:[0-9a-f]{32}\\n", marker.read_text())
     engine.start_infrastructure.assert_not_called()
     api.patch_namespaced_pod.assert_not_called()
     assert api.delete_namespaced_pod.call_count == api.delete_namespaced_service.call_count == 6
