@@ -230,23 +230,14 @@ class JoinmarketEngine(EngineBase):
         return [*super().infrastructure_names(), "irc-server", "joinmarket-distributor"]
 
     def start_irc_server(self):
-        name = "irc-server"
-        try:
-            self.irc_container().start(self.driver)
-        except Exception as e:
-            print(f"- could not start {name} ({e})")
-            raise Exception("Could not start IRC server")
+        self.irc_container().start(self.driver)
 
 
     def start_distributor(self):
         name = "joinmarket-distributor"
         port = 28183  # Use a specific port for the distributor
         self.create_core_wallet(name)
-        try:
-            ip, distributor_node_ports, route = self.wallet_container(name, port, distributor=True).start(self.driver)
-        except Exception as e:
-            print(f"- could not start {name} ({e})")
-            raise Exception("Could not start distributor")
+        ip, distributor_node_ports, route = self.wallet_container(name, port, distributor=True).start(self.driver)
 
         actual_ip, actual_port = self.service_endpoint(ip, port, distributor_node_ports, route, tls=True)
 
@@ -334,11 +325,7 @@ class JoinmarketEngine(EngineBase):
 
     def start_orderbook_watch(self):
         name = "joinmarket-obwatch"
-        try:
-            ip, obwatch_ports, route = self.watcher_container().start(self.driver)
-        except Exception as e:
-            print(f"- could not start {name} ({e})")
-            raise Exception("Could not start orderbook watcher")
+        ip, obwatch_ports, route = self.watcher_container().start(self.driver)
 
         # Determine how to reach the service from the controller
         actual_ip, actual_port = self.service_endpoint(ip, 62601, obwatch_ports, route)
