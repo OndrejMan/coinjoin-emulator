@@ -152,6 +152,16 @@ the cluster with a kubeconfig should omit the flag.
 
 With `--preallocate-pods`, the manager creates all pods and Services before any pod starts.
 
+[`manager/resources.json`](manager/resources.json) defines the CPU requests in cores,
+memory requests in MiB, Kubernetes limit multiplier and NodePort count for each engine
+role. Each engine pod has one Service. The manager uses the same container definitions
+for reservation and launch. The tests in `tests/test_pod_preallocation.py` compare the
+model with the pod and Service manifests for Wasabi and JoinMarket.
+
+After changing a profile, update the pipeline's packaged copy and regenerate Scenario
+Lab's costs as described in the pipeline's `docs/architecture.md` under Emulation quota.
+The controller and uploader belong to the pipeline and share a separate pod.
+
 The `kubernetes` driver relies on used images being accessible publicly from [DockerHub](https://hub.docker.com/). For that, build the images in `containers` directory manually and upload them to the registry. Afterwards, specify the image prefix using `--image-prefix` option when starting the simulation.
 
 In case *NodePorts* are not supported by your cluster, you may also need to run a proxy to access the services, e.g., [Shadowsocks](https://shadowsocks.org/). Use the `--proxy` option to specify the address of the proxy.

@@ -19,6 +19,7 @@ from manager.engine.configuration import ScenarioConfig, WalletConfig, WasabiCon
 from manager.engine.engine_base import EngineBase
 from manager.engine.postmix_spends import PostmixSpendSchedule
 from manager.exceptions import PodReservationError
+from manager.resources import resources
 from manager.wasabi_backend_factory import (
     BackendArchitecture,
     create_backend,
@@ -210,8 +211,7 @@ class WasabiEngine(EngineBase):
             f"{self.args.image_prefix}wasabi-backend:{get_backend_version(self.architecture())}",
             ports={37127: 37127},
             env={"WASABI_BIND": "http://0.0.0.0:37127", "ADDR_BTC_NODE": node},
-            cpu=8.0,
-            memory=8192,
+            **resources("wasabi-backend"),
         )
 
     def start_wasabi_backend(self):
@@ -274,8 +274,7 @@ class WasabiEngine(EngineBase):
             f"{self.args.image_prefix}wasabi-coordinator:{get_backend_version(self.architecture())}",
             ports={37128: 37128},
             env={"ADDR_BTC_NODE": node, "WASABI_BIND": "http://0.0.0.0:37128"},
-            cpu=4.0,
-            memory=4096,
+            **resources("wasabi-coordinator"),
         )
 
     def start_wasabi_coordinator(self):
@@ -360,8 +359,7 @@ class WasabiEngine(EngineBase):
             f"{self.args.image_prefix}wasabi-client:{distributor_version}",
             env=env,
             ports={37128: 37131},
-            cpu=1.0,
-            memory=2048,
+            **resources("wasabi-client-distributor"),
         )
 
     def start_distributor(self):
@@ -451,8 +449,7 @@ class WasabiEngine(EngineBase):
             f"{self.args.image_prefix}wasabi-client:{version}",
             env=client_env,
             ports={37128: 37132 + idx},
-            cpu=0.3 if legacy else 0.1,
-            memory=1024 if legacy else 768,
+            **resources("wasabi-client-legacy" if legacy else "wasabi-client"),
         )
 
     def start_client(self, idx: int, wallet: WalletConfig | None = None):

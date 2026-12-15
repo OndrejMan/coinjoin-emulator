@@ -16,6 +16,7 @@ from manager.driver import ContainerSpec
 from manager.engine.base.manifest import write_producer_label_manifest
 from manager.engine.configuration import FundConfig, ScenarioConfig, WalletConfig
 from manager.exceptions import KubernetesResourceQuotaError, RpcError, StartupQuotaError
+from manager.resources import resources
 from manager.run_log import RunLog
 from manager.run_timezone import DEFAULT_RUN_TIMEZONE
 
@@ -180,8 +181,7 @@ class EngineBase:
             "btc-node",
             self.image_ref("btc-node"),
             ports={18443: 18443, 18444: 18444},
-            cpu=2.0,
-            memory=2048,
+            **resources("btc-node"),
             service_account="btc-node",
             env=btc_node_env or None,
             volumes=node_volumes,

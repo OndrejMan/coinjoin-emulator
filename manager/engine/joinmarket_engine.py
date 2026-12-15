@@ -29,6 +29,7 @@ from manager.engine.joinmarket.round_confirmation import (
 from manager.engine.joinmarket.round_event_record import RoundEvent, RoundEventRecord
 from manager.engine.postmix_spends import PostmixSpendSchedule
 from manager.exceptions import PodReservationError
+from manager.resources import resources
 from manager.wasabi_clients.joinmarket_clients.joinmarket_client_base import JoinMarketClientServer
 from manager.wasabi_clients.joinmarket_clients.joinmarket_clients import OrderbookWatchClient
 
@@ -180,13 +181,13 @@ class JoinmarketEngine(EngineBase):
     def irc_container(self):
         return ContainerSpec(
             "irc-server", self.image_ref("irc-server"), env={}, ports={6667: 6667},
-            cpu=0.25, memory=256, service_account="irc-server", run_as_user=10000,
+            **resources("irc-server"), service_account="irc-server", run_as_user=10000,
         )
 
     def watcher_container(self):
         return ContainerSpec(
             "joinmarket-obwatch", self.image_ref("joinmarket-client-server"),
-            env={"MODE": "obwatch"}, ports={62601: 62601}, cpu=0.25, memory=256,
+            env={"MODE": "obwatch"}, ports={62601: 62601}, **resources("joinmarket-obwatch"),
             service_account="joinmarket", run_as_user=1000, run_as_group=1000, proxy=self.args.proxy,
         )
 
@@ -194,7 +195,7 @@ class JoinmarketEngine(EngineBase):
         return ContainerSpec(
             name, self.image_ref("joinmarket-client-server"),
             env=self.joinmarket_container_env(self.core_wallet_name(name)), ports={28183: port},
-            cpu=1 if distributor else 0.05, memory=1024 if distributor else 64,
+            **resources("joinmarket-distributor" if distributor else "joinmarket-client"),
             service_account="joinmarket",
             **({} if distributor else {"run_as_user": 1000, "run_as_group": 1000, "proxy": self.args.proxy}),
         )

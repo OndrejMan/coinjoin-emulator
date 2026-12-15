@@ -13,6 +13,7 @@ from manager.engine.configuration import ScenarioConfig, WalletConfig
 from manager.engine.joinmarket_engine import JoinmarketEngine
 from manager.engine.wasabi_engine import WasabiEngine
 from manager.exceptions import KubernetesResourceQuotaError, PodReservationError, StartupError, StartupQuotaError
+from manager.resources import MODEL
 from tests.test_kubernetes_driver_contract import driver
 from tests.test_pipeline_contract import load_entrypoint
 
@@ -57,6 +58,34 @@ def engine_for(cluster, version="2.6.0"):
     engine.versions = {version}
     engine.scenario = ScenarioConfig("test", 10, 0, version, [WalletConfig(funds=[1]) for _ in range(3)])
     return engine
+
+
+@pytest.mark.parametrize(
+    "version,base,client",
+    [
+        ("2.0.3", ["wasabi-backend", "wasabi-client-distributor"], "wasabi-client-legacy"),
+        ("2.0.4", ["wasabi-backend", "wasabi-client-distributor"], "wasabi-client"),
+        ("2.6.0", ["wasabi-backend", "wasabi-coordinator", "wasabi-client-distributor"], "wasabi-client"),
+        ("latest", ["wasabi-coordinator", "wasabi-client-distributor"], "wasabi-client"),
+        ("joinmarket", ["irc-server", "joinmarket-obwatch", "joinmarket-distributor"], "joinmarket-client"),
+    ],
+)
+def test_resource_model_matches_the_pods_and_services_sent_to_kubernetes(cluster, version, base, client):
+    engine = engine_for(cluster, version)
+    cluster.preallocate([engine.btc_node_container(), *engine.engine_containers()])
+    pods = cluster.client.create_namespaced_pod.call_args_list
+    services = cluster.client.create_namespaced_service.call_args_list
+    roles = ["btc-node", *base, *([client] * len(engine.scenario.wallets))]
+    for role, pod, service in zip(roles, pods, services, strict=True):
+        profile = MODEL["containers"][role]
+        cpu, mib = profile["cpu"], profile["memory_mib"]
+        container = pod.kwargs["body"]["spec"]["containers"][0]
+        assert container["resources"] == {
+            "requests": {"cpu": cpu, "memory": f"{mib}Mi"},
+            "limits": {"cpu": cpu * 1.5, "memory": f"{mib * 1.5}Mi"},
+        }
+        spec = service.kwargs["body"]["spec"]
+        assert spec["type"] == "NodePort" and len(spec["ports"]) == profile["node_ports"]
 
 
 @pytest.mark.parametrize("version,count", [("2.0.3", 6), ("2.6.0", 7), ("latest", 6), ("joinmarket", 7)])

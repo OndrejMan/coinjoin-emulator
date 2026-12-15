@@ -32,6 +32,9 @@ py-modules = ["lint"]
 [tool.setuptools.packages.find]
 include = ["manager*"]
 
+[tool.setuptools.package-data]
+manager = ["resources.json"]
+
 [dependency-groups]
 dev = [
     "mypy",
