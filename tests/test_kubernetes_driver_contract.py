@@ -186,6 +186,20 @@ def test_waiting_for_a_pod_ip_has_a_deadline() -> None:
             instance._wait_for_pod_ip("btc-node")  # pylint: disable=protected-access
 
 
+@pytest.mark.parametrize("operation", ["upload", "removal"])
+def test_pod_checks_back_off_during_upload_and_removal(operation):
+    instance = driver()
+    with patch("manager.driver.kubernetes.sleep") as pause, patch("manager.driver.kubernetes.time.monotonic", return_value=0):
+        if operation == "upload":
+            waiting = SimpleNamespace(status=SimpleNamespace(phase="Pending", container_statuses=[]))
+            instance.client.read_namespaced_pod_status.side_effect = [waiting] * 6 + [running_pod()]
+            instance._wait_for_running_container("jcs-000", 120)
+        else:
+            instance.client.read_namespaced_pod.side_effect = [running_pod()] * 6 + [ApiException(status=404)]
+            instance._wait_until_gone("jcs-000", pod_only=True)
+    assert [item.args[0] for item in pause.call_args_list] == [1, 2, 4, 8, 10, 10]
+
+
 def running_pod() -> SimpleNamespace:
     return SimpleNamespace(
         spec=SimpleNamespace(node_name="node-1"),
