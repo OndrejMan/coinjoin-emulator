@@ -22,6 +22,7 @@ from manager.exceptions import KubernetesResourceQuotaError, PodReservationError
 from manager.resources import LIMIT_MULTIPLIER
 
 from . import RESERVED_PORT_RANGE, RESERVED_PORTS_SYSCTL, ContainerSpec, Driver
+from .kubernetes_file import READ_APPENDS, PodFile
 from .kubernetes_requests import create_reserved
 
 START_GATE = "coinjoin.io/await-start"
@@ -749,6 +750,15 @@ class KubernetesDriver(Driver):
                 output += resp.read_stdout()
         resp.close()
         return output
+
+    def follow_file(self, name, path):
+        resource = self.resource_name(name)
+
+        def connect():
+            self._require_exec_ready(resource)
+            return self._exec_stream(resource, ["sh", "-c", READ_APPENDS, "read-appends", path], f"follow {path}")
+
+        return PodFile(connect)
 
     def container_state(self, name):
         resource = self.resource_name(name)
