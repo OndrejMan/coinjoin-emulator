@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
+from websocket import ABNF
 
 from manager.driver.kubernetes import KubernetesDriver
 from manager.driver.kubernetes_file import READ_APPENDS, PodFile
@@ -21,24 +22,26 @@ class ShellStream:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
         self.responses = []
+        self.sock = self
+        self.timeout = None
 
     def write_stdin(self, request):
         self.proc.stdin.write(request)
         self.proc.stdin.flush()
 
-    def read_stdout(self, timeout):
+    def gettimeout(self):
+        return self.timeout
+
+    def settimeout(self, timeout):
+        self.timeout = timeout
+
+    def recv_data(self, *, control_frame):
         with selectors.DefaultSelector() as selector:
             selector.register(self.proc.stdout, selectors.EVENT_READ)
-            assert selector.select(timeout), "No reply from file reader"
+            assert selector.select(self.timeout), "No reply from file reader"
         line = self.proc.stdout.readline()
         self.responses.append(line)
-        return line
-
-    def is_open(self):
-        return self.proc.poll() is None
-
-    def read_all(self):
-        pass
+        return ABNF.OPCODE_BINARY, b"\x01" + line.encode()
 
     def close(self):
         self.proc.stdin.close()

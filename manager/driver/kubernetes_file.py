@@ -6,8 +6,14 @@ from collections.abc import Callable
 from contextlib import suppress
 from typing import TYPE_CHECKING
 
+from websocket import ABNF, WebSocketTimeoutException
+
 if TYPE_CHECKING:
     from kubernetes.stream import WSClient
+
+# Kubernetes exec (v4.channel.k8s.io) prefixes each message with a channel byte.
+STDOUT = 1
+STATUS = 3
 
 # These images have GNU coreutils. Keep the file name out of the program and
 # snapshot the length on the open descriptor, even if the logger rotates it.
@@ -53,19 +59,33 @@ class PodFile:
         stream = self._stream
         stream.write_stdin(f"{self._inode} {self._offset}\n")
         deadline = time.monotonic() + 10
-        parts = []
-        while stream.is_open():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("Timed out reading the Wasabi round log")
-            part = stream.read_stdout(timeout=remaining)
-            if part:
-                parts.append(part)
-                if part.endswith("\n"):
-                    # The Kubernetes client also retains a copy of all output.
-                    stream.read_all()
-                    return "".join(parts).removesuffix("\n")
-        raise ConnectionError("Wasabi round log stream closed before the response")
+        # WSClient.read_stdout polls the fd before each message. A second
+        # message in the same TLS record can already be in OpenSSL's buffer
+        # with no fd readiness. Receive directly on this dedicated exec socket.
+        sock = stream.sock
+        previous = sock.gettimeout()
+        line = bytearray()
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Timed out reading the Wasabi round log")
+                sock.settimeout(remaining)
+                opcode, payload = sock.recv_data(control_frame=True)
+                if opcode == ABNF.OPCODE_CLOSE:
+                    raise ConnectionError("Wasabi round log stream closed before the response")
+                if opcode not in (ABNF.OPCODE_BINARY, ABNF.OPCODE_TEXT) or not payload:
+                    continue
+                if payload[0] == STATUS:
+                    raise ConnectionError("Wasabi round log command ended before the response")
+                if payload[0] == STDOUT:
+                    line.extend(payload[1:])
+                    if line.endswith(b"\n"):
+                        return line[:-1].decode("ascii")
+        except WebSocketTimeoutException as error:
+            raise TimeoutError("Timed out reading the Wasabi round log") from error
+        finally:
+            sock.settimeout(previous)
 
     def read(self) -> tuple[bool, bytes]:
         """Return (new file, appended bytes). Never commit a partial response."""
