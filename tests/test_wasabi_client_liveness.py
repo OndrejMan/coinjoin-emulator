@@ -1,7 +1,7 @@
 """An unreachable Wasabi client must name itself and its container state."""
 
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 import requests
@@ -62,6 +62,29 @@ def test_the_original_error_is_kept_as_the_cause() -> None:
         engine("pod phase Succeeded").start_coinjoin(client())
 
     assert isinstance(raised.value.__cause__, requests.exceptions.ConnectionError)
+
+
+@pytest.mark.parametrize("command", ["start_coinjoin", "stop_coinjoin"])
+@pytest.mark.parametrize("state", ["pod phase Failed", "pod phase Succeeded", "exited", "gone"])
+def test_retry_stops_when_the_client_exits(command, state, monkeypatch):
+    instance = engine(state)
+    instance.driver.container_state.side_effect = ["pod phase Running", state, state]
+    instance.args.proxy = ""
+    wallet = instance.init_wasabi_client("2.6.0", "client", 37132, "wasabi-client-000", (0, 0), (0, 0))
+    # Exercise the real requests/urllib3 error wrapping without opening a socket.
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    with (
+        patch("urllib3.util.connection.create_connection", side_effect=ConnectionRefusedError(111, "refused")) as connect,
+        patch("manager.wasabi_clients.wasabi_client_base.sleep") as slept,
+        patch("manager.engine.wasabi_engine.sleep"),
+    ):
+        with pytest.raises(RuntimeError, match=state) as raised:
+            getattr(instance, command)(wallet)
+
+    assert isinstance(raised.value.__cause__, requests.exceptions.ConnectionError)
+    assert connect.call_count == 2
+    slept.assert_called_once_with(1)
 
 
 def test_the_infrastructure_state_covers_every_shared_wasabi_container(capsys) -> None:

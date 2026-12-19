@@ -1,9 +1,10 @@
 """Retry behaviour of the Wasabi client RPC."""
 
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 import requests
+from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from manager.exceptions import RpcError
 from manager.wasabi_clients.wasabi_client_base import WasabiClientBase
@@ -17,6 +18,69 @@ def ok(body):
     result = Mock()
     result.json.return_value = body
     return result
+
+
+def refused():
+    # Same exception chain as the requests adapter for a refused TCP connection.
+    reason = NewConnectionError(None, "[Errno 111] Connection refused")
+    return requests.exceptions.ConnectionError(MaxRetryError(None, "/wallet", reason))
+
+
+@pytest.mark.parametrize("command", ["start_coinjoin", "stop_coinjoin"])
+def test_coinjoin_command_recovers_from_connect_failures(command, capsys):
+    wallet = client()
+    wallet.terminal_state = Mock(return_value=None)
+    answers = [refused(), requests.exceptions.ConnectTimeout(), ok({"result": "ok"})]
+    with (
+        patch("requests.post", side_effect=answers) as post,
+        patch("manager.wasabi_clients.wasabi_client_base.sleep") as slept,
+    ):
+        assert getattr(wallet, command)() == "ok"
+
+    assert post.call_count == 3
+    assert post.call_args_list[0] == post.call_args_list[1] == post.call_args_list[2]
+    assert slept.call_args_list == [call(1), call(2)]
+    assert wallet.terminal_state.call_count == 2
+    logs = capsys.readouterr().err.splitlines()
+    assert len(logs) == 2
+    assert f"{wallet.name} {command.replace('_', '')} (attempt 1 of 5)" in logs[0]
+
+
+@pytest.mark.parametrize("command", ["start_coinjoin", "stop_coinjoin"])
+def test_coinjoin_command_stops_after_five_refusals(command, capsys):
+    failures = [refused() for _ in range(5)]
+    with (
+        patch("requests.post", side_effect=failures) as post,
+        patch("manager.wasabi_clients.wasabi_client_base.sleep") as slept,
+    ):
+        with pytest.raises(requests.exceptions.ConnectionError) as raised:
+            getattr(client(), command)()
+
+    assert raised.value is failures[-1]
+    assert post.call_count == 5
+    assert slept.call_args_list == [call(1), call(2), call(4), call(8)]
+    assert "attempt 5 of 5" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["start_coinjoin", "stop_coinjoin"])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        requests.exceptions.ReadTimeout(),
+        requests.exceptions.ConnectionError("response lost"),
+        ok({"error": {"code": -32603, "message": "Collection was modified"}}),
+    ],
+)
+def test_coinjoin_command_is_not_replayed_after_possible_delivery(command, answer):
+    with (
+        patch("requests.post", side_effect=[answer]) as post,
+        patch("manager.wasabi_clients.wasabi_client_base.sleep") as slept,
+    ):
+        with pytest.raises((requests.exceptions.RequestException, RpcError)):
+            getattr(client(), command)()
+
+    post.assert_called_once()
+    slept.assert_not_called()
 
 
 def test_a_new_address_survives_one_connect_timeout() -> None:
