@@ -9,6 +9,8 @@ compared as number tuples, and ``latest`` sorts after every numbered release.
 import math
 
 LATEST = "latest"
+FIRST_STANDARD_CLIENT = "2.0.4"
+FIRST_COORDINATOR = "2.6.0"
 # Upstream removed the separate backend in 2.7: clients read block filters from the
 # node and talk only to the coordinator.
 FIRST_WITHOUT_BACKEND = "2.7.0"
@@ -35,3 +37,13 @@ def version_below(version: str, limit: str) -> bool:
 def has_backend(version: str) -> bool:
     """Whether this client version needs the separate Wasabi backend."""
     return version_below(version, FIRST_WITHOUT_BACKEND)
+
+
+def has_coordinator(version: str) -> bool:
+    """Whether this client needs a separate coordinator pod."""
+    return version_at_least(version, FIRST_COORDINATOR)
+
+
+def client_resource_role(version: str) -> str:
+    """Choose the wallet profile used by both the engine and the offline planner."""
+    return "wasabi-client-legacy" if version_below(version, FIRST_STANDARD_CLIENT) else "wasabi-client"

@@ -17,7 +17,8 @@ from manager.engine.configuration import ScenarioConfig, WalletConfig
 from manager.engine.joinmarket_engine import JoinmarketEngine
 from manager.engine.wasabi_engine import WasabiEngine
 from manager.exceptions import KubernetesResourceQuotaError, PodReservationError, StartupError, StartupQuotaError
-from manager.resources import ContainerResources
+from manager.resources import ContainerResources, export_profiles
+from manager.wasabi_versions import version_at_least
 from tests.test_kubernetes_driver_contract import driver
 from tests.test_pipeline_contract import load_entrypoint
 
@@ -148,6 +149,32 @@ def test_container_resources_expose_only_resolved_values():
     assert not hasattr(resources, "LIMIT_MULTIPLIER")
     with pytest.raises(FrozenInstanceError):
         resources.cpu_limit = 10
+
+
+@pytest.mark.parametrize("count", [27, 28])
+def test_exported_profile_matches_the_coordinator_manifest(cluster, count):
+    engine = engine_for(cluster)
+    engine.scenario.wallets = [WalletConfig(funds=[1]) for _ in range(count)]
+    cluster.preallocate([engine.coordinator_container("node")])
+    pod = cluster.client.create_namespaced_pod.call_args.kwargs["body"]
+    profile = export_profiles()["containers"]["wasabi-coordinator"]
+    selected = profile["small_run"] if count <= profile["small_run"]["max_clients"] else profile
+    assert pod["spec"]["containers"][0]["resources"] == {k: selected[k] for k in ("requests", "limits")}
+
+
+def test_exported_layouts_cover_every_shipped_wasabi_client(cluster):
+    versions = Path(__file__).parents[1] / "containers/wasabi-clients"
+    rules = export_profiles()["wasabi_versions"]
+    for folder in versions.iterdir():
+        if not folder.is_dir():
+            continue
+        version = folder.name
+        engine = engine_for(cluster, version)
+        rule = next(row for row in rules if version_at_least(version, row["since"]))
+        assert rule["backend"] == engine.runs_backend()
+        assert rule["coordinator"] == engine.runs_coordinator()
+        wallet = engine.scenario.wallets[0]
+        assert engine.client_container(0, wallet, {}).resources == ContainerResources.for_role(rule["client"])
 
 
 def test_coordinator_requires_the_scenario_size():

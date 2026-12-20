@@ -19,7 +19,7 @@ from kubernetes.client.exceptions import ApiException
 from kubernetes.stream import stream
 
 from manager.exceptions import KubernetesResourceQuotaError, PodReservationError, StartupError
-from manager.resources import ContainerResources
+from manager.resources import ContainerResources, pod_resources
 
 from . import RESERVED_PORT_RANGE, RESERVED_PORTS_SYSCTL, ContainerSpec, Driver
 from .kubernetes_file import READ_APPENDS, PodFile
@@ -375,16 +375,7 @@ class KubernetesDriver(Driver):
                         ],
                         "volumeMounts": volume_mounts,
                         "securityContext": security_context,
-                        "resources": {
-                            "limits": {
-                                "cpu": resources.cpu_limit,
-                                "memory": f"{resources.memory_limit_mib}Mi",
-                            },
-                            "requests": {
-                                "cpu": resources.cpu_request,
-                                "memory": f"{resources.memory_request_mib}Mi",
-                            },
-                        },
+                        "resources": pod_resources(resources),
                         # Keep the image ENTRYPOINT unless the caller overrides it
                         **({"command": command} if command is not None else {}),
                     }

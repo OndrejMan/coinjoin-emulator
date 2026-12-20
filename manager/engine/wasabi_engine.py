@@ -31,7 +31,7 @@ from manager.wasabi_backend_factory import (
 from manager.wasabi_backend_protocol import WasabiBackendProtocol
 from manager.wasabi_clients import WasabiClient
 from manager.wasabi_coordinator_protocol import WasabiCoordinatorProtocol
-from manager.wasabi_versions import version_at_least, version_below
+from manager.wasabi_versions import client_resource_role, version_at_least, version_below
 
 SUCCESSFUL_BROADCAST_RE = re.compile(
     r"successfully\s+broadcast(?:ed)?\s+(?:the\s+)?coinjoin(?:\s+transaction)?:\s*([0-9a-f]{64})",
@@ -474,13 +474,12 @@ class WasabiEngine(EngineBase):
         # which has no representation for an unset value.
         client_env = {key: value for key, value in optional_env.items() if value is not None}
 
-        legacy = version_below(version, "2.0.4")
         return ContainerSpec(
             name,
             f"{self.args.image_prefix}wasabi-client:{version}",
             env=client_env,
             ports={37128: 37132 + idx},
-            resources=ContainerResources.for_role("wasabi-client-legacy" if legacy else "wasabi-client"),
+            resources=ContainerResources.for_role(client_resource_role(version)),
         )
 
     def start_client(self, idx: int, wallet: WalletConfig | None = None):
