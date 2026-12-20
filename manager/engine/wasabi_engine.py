@@ -397,6 +397,7 @@ class WasabiEngine(EngineBase):
             delay=(0, 0),
             stop=(0, 0),
         )
+        self.distributor.send_fee_rate = self.scenario.distributor_fee_rate
         timeout = int(getattr(self.args, "distributor_startup_timeout", DEFAULT_DISTRIBUTOR_STARTUP_TIMEOUT))
         if not self.distributor.wait_wallet(timeout=timeout):
             print(f"- could not start distributor (application timeout {timeout} seconds)")
@@ -510,6 +511,8 @@ class WasabiEngine(EngineBase):
             delay,
             stop,
         )
+        if wallet.wasabi:
+            client.send_fee_rate = wallet.wasabi.postmix_fee_rate
 
         start = time()
         if not client.wait_wallet(timeout=120):

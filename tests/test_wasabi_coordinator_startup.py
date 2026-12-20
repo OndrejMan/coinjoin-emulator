@@ -11,6 +11,7 @@ import requests
 from kubernetes.client.exceptions import ApiException
 
 from manager.driver.kubernetes import KubernetesDriver
+from manager.engine.configuration import ScenarioConfig
 from manager.engine.wasabi_engine import (
     WASABI_BACKEND_CONFIG_PATH,
     WASABI_BACKEND_CONFIG_TIMEOUT_SECONDS,
@@ -211,7 +212,7 @@ def test_the_split_distributor_is_pointed_at_the_coordinator() -> None:
     instance.backend = SimpleNamespace(internal_ip="10.0.0.3")
     instance.coordinator = SimpleNamespace(internal_ip="10.0.0.4")
     instance.args.wasabi_backend_ip = ""
-    instance.scenario = SimpleNamespace(distributor_version=None, default_version="2.6.0")
+    instance.scenario = ScenarioConfig("test", 10, 0, "2.6.0", [])
     instance.driver.run.return_value = ("wasabi-client-distributor", {37128: 37131}, None)
     distributor = Mock()
     distributor.wait_wallet.return_value = True
@@ -220,4 +221,5 @@ def test_the_split_distributor_is_pointed_at_the_coordinator() -> None:
 
     instance.start_distributor()
 
+    assert distributor.send_fee_rate is None
     assert instance.driver.run.call_args.kwargs["env"]["ADDR_WASABI_COORDINATOR"] == "10.0.0.4"

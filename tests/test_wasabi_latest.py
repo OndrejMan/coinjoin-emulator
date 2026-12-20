@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from manager.engine.configuration import ScenarioConfig, WalletConfig
+from manager.engine.configuration import ScenarioConfig, WalletConfig, WasabiConfig
 from manager.engine.wasabi_engine import WasabiEngine, upstream_builds
 from manager.wasabi_backend_factory import (
     BackendArchitecture,
@@ -165,8 +165,10 @@ def test_latest_client_loads_the_wallet_it_created() -> None:
     assert calls == ["createwallet", "loadwallet", "getwalletinfo"]
 
 
-def test_latest_client_pays_its_two_block_estimate_as_a_fee_rate() -> None:
-    client = WasabiClientLatest(host="client")
+@pytest.mark.parametrize("version", ["2.0.5", "2.6.0", "latest"])
+@pytest.mark.parametrize("funding", [True, False])
+def test_unset_rate_keeps_the_two_block_estimate(version: str, funding: bool) -> None:
+    client = WasabiClient(version)(version=version)
     requests: list[dict[str, object]] = []
 
     def rpc(request: dict[str, object], **_kwargs: object) -> object:
@@ -174,16 +176,53 @@ def test_latest_client_pays_its_two_block_estimate_as_a_fee_rate() -> None:
         if request["method"] == "getfeerates":
             return {"2": 144.714, "6": 144.142}
         if request["method"] == "listunspentcoins":
-            return [{"txid": "a" * 64, "index": 0, "amount": 5000, "anonymityScore": 1, "confirmed": True}]
+            return [{"txid": "a" * 64, "index": 0, "amount": 100_000, "anonymityScore": 5, "confirmed": True}]
         return {"txid": "b" * 64}
 
     client._rpc = rpc  # type: ignore[method-assign]  # pylint: disable=protected-access
-    client.send([("bcrt1qdestination", 1000)])
+    if funding:
+        client.send([("bcrt1qdestination", 6_606)])
+    else:
+        client.send_mixed_coins("bcrt1qdestination", 100_000)
 
     params = requests[-1]["params"]
     assert isinstance(params, dict)
-    assert params["feeRate"] == 145
-    assert "feeTarget" not in params
+    if version == "latest":
+        assert params["feeRate"] == 145
+        assert "feeTarget" not in params
+    else:
+        assert params["feeTarget"] == 2
+        assert "feeRate" not in params
+
+
+@pytest.mark.parametrize("version", ["2.6.0", "latest"])
+def test_engine_applies_separate_funding_and_wallet_rates(version: str) -> None:
+    engine = latest_engine()
+    wallets = [WalletConfig(funds=[6_606], wasabi=WasabiConfig(postmix_fee_rate=5)), WalletConfig(funds=[50_000])]
+    engine.scenario = ScenarioConfig("test", 10, 0, version, wallets, distributor_fee_rate=2)
+    engine.driver.run.return_value = ("client-ip", {37128: 37132}, None)
+    with patch("manager.engine.wasabi_engine.sleep"), patch.object(WasabiClient(version), "wait_wallet", return_value=True):
+        engine.start_distributor()
+        wallet = engine.start_client(0, wallets[0])
+        other = engine.start_client(1, wallets[1])
+
+    assert other.send_fee_rate is None
+    coin = {"txid": "a" * 64, "index": 0, "amount": 100_000, "anonymityScore": 5, "confirmed": True}
+    for client, rate in ((engine.distributor, 2), (wallet, 5)):
+        with patch.object(client, "_rpc", side_effect=[[coin], {"txid": "b" * 64}]) as rpc:
+            if client is engine.distributor:
+                client.send([("bcrt1qdestination", 6_606)])
+            else:
+                client.send_mixed_coins("bcrt1qdestination", 100_000)
+
+        assert [call.args[0]["method"] for call in rpc.call_args_list] == ["listunspentcoins", "send"]
+        params = rpc.call_args.args[0]["params"]
+        assert params["feeRate"] == rate
+        assert "feeTarget" not in params
+        if client is engine.distributor:
+            assert params["payments"] == [{"sendto": "bcrt1qdestination", "amount": 6_606}]
+        else:
+            assert params["payments"][0]["subtractFee"] is True
 
 
 def store_upstream_record(data_path: Path, container: str, component: str, ref: str, commit: str) -> None:

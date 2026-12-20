@@ -40,6 +40,41 @@ def test_nested_wasabi_config_round_trips(tmp_path: Path) -> None:
     assert reloaded.wallets[0].wasabi == config.wallets[0].wasabi
 
 
+def test_optional_wasabi_fee_rates_round_trip(tmp_path: Path) -> None:
+    scenario = base_scenario({"funds": [6606], "wasabi": {"postmix_spends": [{"all": True}]}})
+    scenario["default_version"] = "2.6.0"
+    stored = load_scenario(tmp_path, scenario).to_dict()
+    assert "distributor_fee_rate" not in stored
+    assert "postmix_fee_rate" not in stored["wallets"][0]["wasabi"]
+    stored["distributor_fee_rate"] = 2
+    stored["wallets"][0]["wasabi"]["postmix_fee_rate"] = 5
+    config = load_scenario(tmp_path, stored)
+    assert config.distributor_fee_rate == 2
+    assert config.wallets[0].wasabi.postmix_fee_rate == 5
+    assert config.to_dict() == stored
+    with pytest.raises(ValueError, match="distributor_fee_rate"):
+        config.validate_for_engine("joinmarket")
+
+
+@pytest.mark.parametrize("rate", [True, 0, -1, 1.5, "2", 10_001])
+def test_invalid_wasabi_fee_rates_are_rejected(tmp_path: Path, rate: object) -> None:
+    scenario = base_scenario({"funds": [6606], "wasabi": {"postmix_fee_rate": rate}})
+    scenario["default_version"] = "2.6.0"
+    with pytest.raises(ValueError, match="postmix_fee_rate"):
+        load_scenario(tmp_path, scenario)
+    with pytest.raises(ValueError, match="distributor_fee_rate"):
+        load_scenario(tmp_path, {**scenario, "distributor_fee_rate": rate})
+
+
+def test_fee_rates_require_support_in_the_sending_client(tmp_path: Path) -> None:
+    scenario = base_scenario({"funds": [6606], "version": "2.0.5", "wasabi": {"postmix_fee_rate": 5}})
+    scenario["default_version"] = "2.6.0"
+    with pytest.raises(ValueError, match="postmix_fee_rate requires Wasabi"):
+        load_scenario(tmp_path, scenario)
+    with pytest.raises(ValueError, match="distributor_fee_rate requires Wasabi"):
+        load_scenario(tmp_path, {**scenario, "distributor_version": "2.0.4", "distributor_fee_rate": 2})
+
+
 def test_optional_description_is_metadata_and_does_not_change_engine_validation(tmp_path: Path) -> None:
     scenario = base_scenario({"funds": [1000]})
     scenario["description"] = "A human-facing catalogue label"

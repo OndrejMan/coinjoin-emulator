@@ -28,7 +28,7 @@ class WasabiClientLatest(WasabiClientV26):
     ) -> None:
         super().__init__(host, port, name, proxy, version, delay, stop)
 
-    def _fee_params(self) -> dict[str, int]:
+    def _estimated_fee_params(self) -> dict[str, int]:
         """Pay the client's own two-block estimate as an explicit fee rate.
 
         Since 2.7 a wallet learns fee estimates only from the update that follows its
