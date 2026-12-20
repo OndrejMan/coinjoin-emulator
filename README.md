@@ -157,8 +157,10 @@ With `--preallocate-pods`, the manager creates all pods and Services before any 
 
 [`manager/resources.json`](manager/resources.json) (schema 2) defines each engine
 role's CPU request (`cpu`, in cores), memory request (`memory_mib`) and NodePort count.
-Kubernetes and OpenShift use `cpu_limit` when present. The multiplier applies to
-memory and to CPU only for roles without an explicit CPU limit.
+The manager resolves each role into one immutable `ContainerResources` value with
+CPU and memory requests and limits. It applies the multiplier to memory and to
+CPU only when the role has no explicit CPU limit. Kubernetes and OpenShift use
+the resolved values directly.
 
 The Wasabi coordinator requests 2 cores. Its `small_run` limit is 4 cores for up to
 27 scenario wallets, inclusive. Starting at 28 wallets the limit is 6 cores.

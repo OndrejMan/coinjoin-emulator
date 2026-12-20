@@ -1,6 +1,9 @@
 """Quota is taken by the final pods, before the first service starts."""
 
+import json
 import re
+from dataclasses import FrozenInstanceError, asdict
+from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -14,7 +17,7 @@ from manager.engine.configuration import ScenarioConfig, WalletConfig
 from manager.engine.joinmarket_engine import JoinmarketEngine
 from manager.engine.wasabi_engine import WasabiEngine
 from manager.exceptions import KubernetesResourceQuotaError, PodReservationError, StartupError, StartupQuotaError
-from manager.resources import MODEL, resources
+from manager.resources import ContainerResources
 from tests.test_kubernetes_driver_contract import driver
 from tests.test_pipeline_contract import load_entrypoint
 
@@ -76,9 +79,10 @@ def test_resource_model_matches_the_pods_and_services_sent_to_kubernetes(cluster
     cluster.preallocate([engine.btc_node_container(), *engine.engine_containers()])
     pods = cluster.client.create_namespaced_pod.call_args_list
     services = cluster.client.create_namespaced_service.call_args_list
+    model = json.loads((Path(__file__).parents[1] / "manager/resources.json").read_text(encoding="utf-8"))
     roles = ["btc-node", *base, *([client] * len(engine.scenario.wallets))]
     for role, pod, service in zip(roles, pods, services, strict=True):
-        profile = MODEL["containers"][role]
+        profile = model["containers"][role]
         cpu, mib = profile["cpu"], profile["memory_mib"]
         cpu_limit = profile.get("cpu_limit", cpu * 1.5)
         if role == "wasabi-coordinator":
@@ -131,8 +135,24 @@ def test_smaller_requests_preserve_cpu_limits_for_bursts():
         ("wasabi-client-distributor", 0.5, 1.5),
         ("wasabi-client", 0.1, 0.151),
     ]:
-        options = resources(role)
-        assert (options["cpu"], options["cpu_limit"]) == (request, limit)
+        resources = ContainerResources.for_role(role)
+        assert (resources.cpu_request, resources.cpu_limit) == (request, limit)
+
+
+def test_container_resources_expose_only_resolved_values():
+    resources = ContainerResources.for_role("irc-server")
+    assert asdict(resources) == {
+        "cpu_request": 0.25, "cpu_limit": 0.375,
+        "memory_request_mib": 256, "memory_limit_mib": 384.0,
+    }
+    assert not hasattr(resources, "LIMIT_MULTIPLIER")
+    with pytest.raises(FrozenInstanceError):
+        resources.cpu_limit = 10
+
+
+def test_coordinator_requires_the_scenario_size():
+    with pytest.raises(ValueError, match="client count"):
+        ContainerResources.for_role("wasabi-coordinator")
 
 
 def test_openshift_passes_the_explicit_cpu_limit_to_the_pod():
@@ -142,7 +162,7 @@ def test_openshift_passes_the_explicit_cpu_limit_to_the_pod():
     instance.pull_secret_path = None
     instance.ensure_service_account = Mock()
     instance._create_and_wait_for_pod = Mock()
-    instance.run("btc-node", "node:latest", **resources("btc-node"))
+    instance.run("btc-node", "node:latest", resources=ContainerResources.for_role("btc-node"))
     pod = instance._create_and_wait_for_pod.call_args.args[0]
     sizes = pod["spec"]["containers"][0]["resources"]
     assert sizes["requests"]["cpu"] == 1
@@ -354,7 +374,7 @@ def test_missing_gate_and_foreign_denials_are_not_capacity_waits(cluster):
     denied.body = "forbidden: missing permission"
     cluster.client.create_namespaced_pod.side_effect = denied
     with pytest.raises(ApiException):
-        cluster.run("new", "image", ports={}, cpu=1, memory=512)
+        cluster.run("new", "image", ports={}, resources=ContainerResources.for_role("btc-node"))
 
 
 def test_client_recreate_preserves_quota_error(cluster):

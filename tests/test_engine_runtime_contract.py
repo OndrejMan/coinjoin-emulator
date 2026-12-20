@@ -10,6 +10,7 @@ from manager.driver import ContainerSpec
 from manager.engine.configuration import ScenarioConfig, WalletConfig
 from manager.engine.engine_base import EngineBase
 from manager.exceptions import KubernetesResourceQuotaError
+from manager.resources import ContainerResources
 
 
 class RuntimeEngine(EngineBase):
@@ -39,6 +40,17 @@ def engine(run_args: types.SimpleNamespace, driver: Mock) -> RuntimeEngine:
     return RuntimeEngine(run_args, driver, "/logs")
 
 
+def test_container_hands_the_driver_one_resolved_resource_object() -> None:
+    driver = Mock()
+    resources = ContainerResources.for_role("btc-node")
+    spec = ContainerSpec("btc-node", "test/btc-node", resources=resources)
+    spec.start(driver)
+
+    assert spec.resources is resources
+    assert driver.run.call_args.kwargs == {"resources": resources}
+    assert driver.run.call_args.kwargs["resources"] is resources
+
+
 def test_container_start_preserves_the_driver_error_and_names_the_container() -> None:
     driver = Mock()
     error = KubernetesResourceQuotaError("exceeded quota")
@@ -46,7 +58,7 @@ def test_container_start_preserves_the_driver_error_and_names_the_container() ->
     driver.run.side_effect = error
 
     with pytest.raises(KubernetesResourceQuotaError) as caught:
-        ContainerSpec("irc-server", "test/irc-server").start(driver)
+        ContainerSpec("irc-server", "test/irc-server", resources=ContainerResources.for_role("irc-server")).start(driver)
 
     assert caught.value is error
     assert error.__notes__ == ["requests.cpu", "Could not start container irc-server"]

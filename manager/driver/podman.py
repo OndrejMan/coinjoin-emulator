@@ -6,6 +6,7 @@ from io import BytesIO
 import podman
 
 from manager.exceptions import CoinjoinEmulatorError
+from manager.resources import ContainerResources
 
 from . import (
     RESERVED_PORT_RANGE,
@@ -58,8 +59,8 @@ class PodmanDriver(Driver):
         image,
         env=None,
         ports=None,
-        cpu=None,
-        memory=None,
+        *,
+        resources: ContainerResources | None = None,
         **kwargs
     ):
         self._remove_container(name)

@@ -5,6 +5,8 @@ from io import BytesIO
 
 import docker
 
+from manager.resources import ContainerResources
+
 from . import (
     RESERVED_PORT_RANGE,
     RESERVED_PORTS_SYSCTL,
@@ -50,8 +52,8 @@ class DockerDriver(Driver):
         image,
         env=None,
         ports=None,
-        cpu=None,
-        memory=None,
+        *,
+        resources: ContainerResources | None = None,
         **kwargs
     ):
         self.client.containers.run(

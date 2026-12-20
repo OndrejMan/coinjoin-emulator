@@ -21,6 +21,10 @@ from manager.driver.kubernetes import (
     KubernetesDriver,
 )
 from manager.exceptions import KubernetesResourceQuotaError, StartupError
+from manager.resources import ContainerResources
+
+NODE_RESOURCES = ContainerResources.for_role("btc-node")
+BACKEND_RESOURCES = ContainerResources.for_role("wasabi-backend")
 
 
 def driver(**overrides: object) -> KubernetesDriver:
@@ -45,7 +49,7 @@ def driver(**overrides: object) -> KubernetesDriver:
 def test_pods_and_services_are_labelled_with_the_run(monkeypatch) -> None:
     monkeypatch.delenv("COINJOIN_RUN_OWNER", raising=False)
     manifest = driver(run_id="run-42").build_pod_manifest(
-        "btc-node", "btc-node:latest", {}, {18443: 18443}, 1.0, 512
+        "btc-node", "btc-node:latest", {}, {18443: 18443}, NODE_RESOURCES
     )
 
     assert manifest["metadata"]["labels"] == {
@@ -59,7 +63,7 @@ def test_pods_and_services_are_labelled_with_the_run(monkeypatch) -> None:
 def test_the_run_owner_labels_pods_and_services(monkeypatch) -> None:
     monkeypatch.setenv("COINJOIN_RUN_OWNER", "alice")
     manifest = driver(run_id="run-42").build_pod_manifest(
-        "btc-node", "btc-node:latest", {}, {18443: 18443}, 1.0, 512
+        "btc-node", "btc-node:latest", {}, {18443: 18443}, NODE_RESOURCES
     )
     assert manifest["metadata"]["labels"]["coinjoin.owner"] == "alice"
 
@@ -75,7 +79,7 @@ def test_in_cluster_controller_pod_owns_created_pods_and_services(monkeypatch) -
     instance = driver(in_cluster=True, run_id="run-42")
     instance._wait_for_pod_ip = Mock(return_value="10.0.0.7")  # pylint: disable=protected-access
 
-    instance.run("btc-node", "btc-node:latest", ports={18443: 18443}, cpu=1.0, memory=512)
+    instance.run("btc-node", "btc-node:latest", ports={18443: 18443}, resources=NODE_RESOURCES)
 
     expected_owner = {
         "apiVersion": "v1",
@@ -99,7 +103,7 @@ def test_controller_pod_owner_must_be_in_the_emulator_namespace(monkeypatch, own
     instance = driver(in_cluster=True)
 
     with pytest.raises(ValueError, match="complete identity in the emulator namespace"):
-        instance.run("btc-node", "btc-node:latest", ports={}, cpu=1.0, memory=512)
+        instance.run("btc-node", "btc-node:latest", ports={}, resources=NODE_RESOURCES)
 
     instance.client.create_namespaced_pod.assert_not_called()
 
@@ -110,8 +114,7 @@ def test_a_host_path_is_mounted_and_a_command_overrides_the_entrypoint() -> None
         "btc-node:latest",
         {},
         {18443: 18443},
-        1.0,
-        512,
+        NODE_RESOURCES,
         volumes={"/data/btc": {"bind": "/home/bitcoin/data", "mode": "rw"}},
         command=["./run.sh", "-prune=0"],
     )
@@ -162,7 +165,7 @@ def test_a_quota_rejection_is_reported_as_a_quota_error() -> None:
     instance.client.create_namespaced_pod.side_effect = rejection
 
     with pytest.raises(KubernetesResourceQuotaError):
-        instance.run("btc-node", "btc-node:latest", ports={18443: 18443}, cpu=1.0, memory=512)
+        instance.run("btc-node", "btc-node:latest", ports={18443: 18443}, resources=NODE_RESOURCES)
 
 
 def test_a_pod_that_terminates_before_it_gets_an_ip_fails_the_run() -> None:
@@ -553,19 +556,19 @@ def test_upload_fails_when_the_remote_command_writes_to_stderr(tmp_path) -> None
 def test_the_image_pull_policy_is_configurable(monkeypatch) -> None:
     monkeypatch.setenv("KUBERNETES_IMAGE_PULL_POLICY", "IfNotPresent")
 
-    manifest = driver().build_pod_manifest("btc-node", "btc-node:latest", {}, {}, 1.0, 512)
+    manifest = driver().build_pod_manifest("btc-node", "btc-node:latest", {}, {}, NODE_RESOURCES)
 
     assert manifest["spec"]["containers"][0]["imagePullPolicy"] == "IfNotPresent"
 
 
 def test_the_image_pull_policy_defaults_to_always() -> None:
-    manifest = driver().build_pod_manifest("btc-node", "btc-node:latest", {}, {}, 1.0, 512)
+    manifest = driver().build_pod_manifest("btc-node", "btc-node:latest", {}, {}, NODE_RESOURCES)
 
     assert manifest["spec"]["containers"][0]["imagePullPolicy"] == "Always"
 
 
 def test_the_wasabi_service_ports_are_reserved_for_the_pod() -> None:
-    manifest = driver().build_pod_manifest("wasabi-backend", "backend:latest", {}, {}, 1.0, 512)
+    manifest = driver().build_pod_manifest("wasabi-backend", "backend:latest", {}, {}, resources=BACKEND_RESOURCES)
 
     assert manifest["spec"]["securityContext"]["sysctls"] == [
         {"name": RESERVED_PORTS_SYSCTL, "value": RESERVED_PORT_RANGE}
@@ -587,7 +590,7 @@ def test_an_api_server_that_forbids_the_sysctl_gets_a_pod_without_it() -> None:
     instance.client.create_namespaced_pod.side_effect = reject_then_record
     instance._wait_for_pod_ip = Mock(return_value="10.0.0.7")  # pylint: disable=protected-access
 
-    endpoint = instance.run("wasabi-backend", "backend:latest", {}, {}, 1.0, 512)
+    endpoint = instance.run("wasabi-backend", "backend:latest", {}, {}, resources=BACKEND_RESOURCES)
 
     assert endpoint == ("wasabi-backend.coinjoin.svc.cluster.local", {}, None)
     assert len(created_manifests) == 2
@@ -609,7 +612,7 @@ def test_sysctl_fallback_stops_after_the_second_request(second_error, expected) 
     # The retry limit must hold even if the helper keeps reporting a change.
     with patch("manager.driver.kubernetes._strip_reserved_ports_sysctl", return_value=True) as strip:
         with pytest.raises(expected) as caught:
-            instance.run("btc-node", "node:latest", ports={}, cpu=1.0, memory=512)
+            instance.run("btc-node", "node:latest", ports={}, resources=NODE_RESOURCES)
 
     assert caught.value is second or caught.value.__cause__ is second
     assert create.call_count == 2
@@ -631,7 +634,7 @@ def test_kubelet_sysctl_rejection_recreates_the_pod_without_it() -> None:
         side_effect=[StartupError("Pod wasabi-backend: SysctlForbidden"), "10.0.0.7"]
     )
 
-    endpoint = instance.run("wasabi-backend", "backend:latest", {}, {}, 1.0, 512)
+    endpoint = instance.run("wasabi-backend", "backend:latest", {}, {}, resources=BACKEND_RESOURCES)
 
     assert endpoint == ("wasabi-backend.coinjoin.svc.cluster.local", {}, None)
     assert len(created_manifests) == 2
@@ -688,8 +691,8 @@ def test_parallel_runs_in_a_shared_namespace_get_distinct_pod_and_service_names(
             spec=SimpleNamespace(cluster_ip="10.96.0.10", ports=[])
         )
 
-    first_host, _, _ = first.run("btc-node", "btc-node:latest", ports={18443: 18443}, cpu=1.0, memory=512)
-    second_host, _, _ = second.run("btc-node", "btc-node:latest", ports={18443: 18443}, cpu=1.0, memory=512)
+    first_host, _, _ = first.run("btc-node", "btc-node:latest", ports={18443: 18443}, resources=NODE_RESOURCES)
+    second_host, _, _ = second.run("btc-node", "btc-node:latest", ports={18443: 18443}, resources=NODE_RESOURCES)
 
     first_pod = first.client.create_namespaced_pod.call_args.kwargs["body"]
     second_pod = second.client.create_namespaced_pod.call_args.kwargs["body"]
@@ -724,9 +727,11 @@ def test_later_pods_resolve_plain_service_names_to_this_runs_services() -> None:
     instance.client.create_namespaced_service.return_value = SimpleNamespace(
         spec=SimpleNamespace(cluster_ip="10.96.0.10", ports=[])
     )
-    instance.run("btc-node", "btc-node:latest", ports={18443: 18443}, cpu=1.0, memory=512)
+    instance.run("btc-node", "btc-node:latest", ports={18443: 18443}, resources=NODE_RESOURCES)
 
-    manifest = instance.build_pod_manifest("jcs-maker-000", "jcs:latest", {}, {}, 1.0, 512)
+    manifest = instance.build_pod_manifest(
+        "jcs-maker-000", "jcs:latest", {}, {}, ContainerResources.for_role("joinmarket-client")
+    )
 
     assert manifest["spec"]["hostAliases"] == [{"ip": "10.96.0.10", "hostnames": ["btc-node"]}]
 
@@ -734,7 +739,7 @@ def test_later_pods_resolve_plain_service_names_to_this_runs_services() -> None:
 def test_a_namespace_of_its_own_keeps_plain_names() -> None:
     instance = driver(run_id="run-42", reuse_namespace=False)
 
-    manifest = instance.build_pod_manifest("btc-node", "btc-node:latest", {}, {}, 1.0, 512)
+    manifest = instance.build_pod_manifest("btc-node", "btc-node:latest", {}, {}, NODE_RESOURCES)
 
     assert manifest["metadata"]["name"] == "btc-node"
     assert "hostAliases" not in manifest["spec"]
