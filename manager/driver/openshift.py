@@ -47,9 +47,10 @@ class OpenshiftDriver(KubernetesDriver):
         return name
 
     def build_pod_manifest(self, name, image, env, ports, cpu, memory, service_account="jm", run_as_user=1000,
-                           run_as_group=1000, volumes=None, command=None, group_id=None):
+                           run_as_group=1000, volumes=None, command=None, group_id=None, *, cpu_limit=None):
         manifest = super().build_pod_manifest(
-            name, image, env, ports, cpu, memory, volumes=volumes, command=command, group_id=group_id
+            name, image, env, ports, cpu, memory, volumes=volumes, command=command, group_id=group_id,
+            cpu_limit=cpu_limit,
         )
         # Inject ServiceAccount and securityContext
         manifest["spec"]["serviceAccountName"] = service_account
@@ -74,6 +75,7 @@ class OpenshiftDriver(KubernetesDriver):
         pod_manifest = self.build_pod_manifest(
             name, image, env, ports, cpu, memory, service_account, run_as_user, run_as_group,
             kwargs.get("volumes"), kwargs.get("command"), run_as_group,
+            cpu_limit=kwargs.get("cpu_limit"),
         )
         return self._create_and_wait_for_pod(pod_manifest, name, skip_ip)
 
