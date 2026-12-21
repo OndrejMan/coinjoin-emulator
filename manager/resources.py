@@ -24,10 +24,10 @@ class ContainerResources:
     __LIMIT_MULTIPLIER: ClassVar[float] = _MODEL["kubernetes_limit_multiplier"]
 
     @classmethod
-    def for_role(cls, role: str, *, client_count: int | None = None) -> Self:
+    def for_role(cls, role: str, *, client_count: int | None = None, separate_coordinator: bool = True) -> Self:
         """Resolve the role once so reservation and launch use the same values."""
         profile = _MODEL["containers"][role]
-        if small := profile.get("small_run"):
+        if small := profile.get("small_run" if separate_coordinator else "integrated_small_run"):
             if client_count is None:
                 raise ValueError(f"{role} requires the scenario's client count")
             if client_count <= small["max_clients"]:
@@ -52,20 +52,19 @@ def pod_resources(resources: ContainerResources) -> dict[str, dict[str, float | 
 
 def export_profiles() -> dict[str, object]:
     """Resolve both sides of each size boundary without loading a container driver."""
+    tiers = {"small_run": True, "integrated_small_run": False}
     containers = {}
     for role, profile in _MODEL["containers"].items():
-        small = profile.get("small_run")
-        maximum = small["max_clients"] if small else None
-        default_count = maximum + 1 if maximum is not None else None
+        default_count = max((profile[k]["max_clients"] for k in tiers if k in profile), default=0) + 1
         containers[role] = {
             "node_ports": profile["node_ports"],
             **pod_resources(ContainerResources.for_role(role, client_count=default_count)),
         }
-        if maximum is not None:
-            containers[role]["small_run"] = {
-                "max_clients": maximum,
-                **pod_resources(ContainerResources.for_role(role, client_count=maximum)),
-            }
+        for key, separate in tiers.items():
+            if key in profile:
+                maximum = profile[key]["max_clients"]
+                resolved = ContainerResources.for_role(role, client_count=maximum, separate_coordinator=separate)
+                containers[role][key] = {"max_clients": maximum, **pod_resources(resolved)}
 
     # Ordered from the most recent version down to the default for older wallets.
     versions = [

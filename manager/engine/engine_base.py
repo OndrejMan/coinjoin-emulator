@@ -160,6 +160,12 @@ class EngineBase:
         """Yield the services and wallets in dependency order, without starting them."""
         raise NotImplementedError
 
+    def container_resources(self, role: str) -> ContainerResources:
+        return self._default_resources(role)
+
+    def _default_resources(self, role: str) -> ContainerResources:
+        return ContainerResources.for_role(role, separate_coordinator=False)
+
     def btc_node_container(self):
         node_volumes = None
         # bitcoind creates <datadir>/regtest with mode 0700, so the image's own
@@ -181,7 +187,7 @@ class EngineBase:
             "btc-node",
             self.image_ref("btc-node"),
             ports={18443: 18443, 18444: 18444},
-            resources=ContainerResources.for_role("btc-node"),
+            resources=self.container_resources("btc-node"),
             service_account="btc-node",
             env=btc_node_env or None,
             volumes=node_volumes,

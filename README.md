@@ -162,14 +162,22 @@ CPU and memory requests and limits. It applies the multiplier to memory and to
 CPU only when the role has no explicit CPU limit. Kubernetes and OpenShift use
 the resolved values directly.
 
-Wasabi roles inherit the base profile and apply `small_run` overrides through
-27 scenario wallets, inclusive. Memory limits are 1.5 times the request.
+Wasabi runs with a separate coordinator (2.6.0 and `latest`) apply `small_run`
+through 27 scenario wallets, inclusive. Only 2.6.0 needs the backend in this
+layout. Memory limits are 1.5 times the request.
 
 | Pod | CPU request / limit (≤27) | Memory request (≤27) | CPU request / limit (≥28) | Memory request (≥28) |
 | --- | --- | --- | --- | --- |
-| Backend | 1.25 / 3 | 768 MiB | 2 / 3 | 1024 MiB |
-| Coordinator | 2 / 4 | 1536 MiB | 2 / 6 | 2048 MiB |
-| Standard client | 0.1 / 0.151 | 512 MiB | 0.1 / 0.151 | 640 MiB |
+| Bitcoin Core | 0.25 / 3 | 256 MiB | 1 / 3 | 512 MiB |
+| Backend | 0.25 / 3 | 640 MiB | 2 / 3 | 1024 MiB |
+| Coordinator | 1 / 4 | 1024 MiB | 2 / 6 | 2048 MiB |
+| Distributor | 0.15 / 1.5 | 512 MiB | 0.5 / 1.5 | 768 MiB |
+| Standard client | 0.075 / 0.151 | 448 MiB | 0.1 / 0.151 | 640 MiB |
+
+When the backend also coordinates rounds, `integrated_small_run` keeps its
+request at 1.25 CPU and 768 MiB and a standard client's request at 0.1 CPU
+and 512 MiB through 27 wallets. Bitcoin Core and the distributor keep their
+base sizes for that layout. JoinMarket uses the base profiles at every size.
 
 Count every wallet, including delayed starts, and exclude the distributor. Reservation,
 launch and retries use the same definition. Each engine pod has one Service.

@@ -29,7 +29,6 @@ from manager.engine.joinmarket.round_confirmation import (
 from manager.engine.joinmarket.round_event_record import RoundEvent, RoundEventRecord
 from manager.engine.postmix_spends import PostmixSpendSchedule
 from manager.exceptions import PodReservationError
-from manager.resources import ContainerResources
 from manager.wasabi_clients.joinmarket_clients.joinmarket_client_base import JoinMarketClientServer
 from manager.wasabi_clients.joinmarket_clients.joinmarket_clients import OrderbookWatchClient
 
@@ -181,13 +180,13 @@ class JoinmarketEngine(EngineBase):
     def irc_container(self):
         return ContainerSpec(
             "irc-server", self.image_ref("irc-server"), env={}, ports={6667: 6667},
-            resources=ContainerResources.for_role("irc-server"), service_account="irc-server", run_as_user=10000,
+            resources=self.container_resources("irc-server"), service_account="irc-server", run_as_user=10000,
         )
 
     def watcher_container(self):
         return ContainerSpec(
             "joinmarket-obwatch", self.image_ref("joinmarket-client-server"),
-            env={"MODE": "obwatch"}, ports={62601: 62601}, resources=ContainerResources.for_role("joinmarket-obwatch"),
+            env={"MODE": "obwatch"}, ports={62601: 62601}, resources=self.container_resources("joinmarket-obwatch"),
             service_account="joinmarket", run_as_user=1000, run_as_group=1000, proxy=self.args.proxy,
         )
 
@@ -195,7 +194,7 @@ class JoinmarketEngine(EngineBase):
         return ContainerSpec(
             name, self.image_ref("joinmarket-client-server"),
             env=self.joinmarket_container_env(self.core_wallet_name(name)), ports={28183: port},
-            resources=ContainerResources.for_role("joinmarket-distributor" if distributor else "joinmarket-client"),
+            resources=self.container_resources("joinmarket-distributor" if distributor else "joinmarket-client"),
             service_account="joinmarket",
             **({} if distributor else {"run_as_user": 1000, "run_as_group": 1000, "proxy": self.args.proxy}),
         )

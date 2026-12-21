@@ -42,7 +42,7 @@ def engine(run_args: types.SimpleNamespace, driver: Mock) -> RuntimeEngine:
 
 def test_container_hands_the_driver_one_resolved_resource_object() -> None:
     driver = Mock()
-    resources = ContainerResources.for_role("btc-node")
+    resources = ContainerResources.for_role("btc-node", client_count=1)
     spec = ContainerSpec("btc-node", "test/btc-node", resources=resources)
     spec.start(driver)
 
