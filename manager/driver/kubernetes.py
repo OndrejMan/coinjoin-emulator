@@ -31,6 +31,7 @@ POD_IP_WAIT_TIMEOUT_SECONDS = int(os.environ.get("COINJOIN_K8S_POD_IP_TIMEOUT", 
 DOWNLOAD_TIMEOUT_SECONDS = int(os.environ.get("COINJOIN_K8S_DOWNLOAD_TIMEOUT", "1800"))
 UPLOAD_TIMEOUT_SECONDS = int(os.environ.get("COINJOIN_K8S_UPLOAD_TIMEOUT", "120"))
 STOP_WAIT_TIMEOUT_SECONDS = int(os.environ.get("COINJOIN_K8S_STOP_TIMEOUT", "120"))
+MAX_POD_POLL_SECONDS = 10
 UPLOAD_COMMAND_CHUNK_SIZE = 16 * 1024
 BENIGN_TAR_WARNING_RE = re.compile(
     r"^tar: .*: (file changed as we read it|socket ignored)$"
@@ -665,12 +666,14 @@ class KubernetesDriver(Driver):
 
     def _wait_until_gone(self, name, *, pod_only=False):
         deadline = time.monotonic() + STOP_WAIT_TIMEOUT_SECONDS
-        while time.monotonic() < deadline:
+        delay = 1
+        while (remaining := deadline - time.monotonic()) > 0:
             if not self._exists(self.client.read_namespaced_pod, name) and (
                 pod_only or not self._exists(self.client.read_namespaced_service, name)
             ):
                 return
-            sleep(1)
+            sleep(min(delay, remaining))
+            delay = min(delay * 2, MAX_POD_POLL_SECONDS)
         if self._prepared is not None:
             raise TimeoutError(f"{name} is still terminating after {STOP_WAIT_TIMEOUT_SECONDS}s")
         print(f"[WARNING] {name} is still terminating after {STOP_WAIT_TIMEOUT_SECONDS}s")
@@ -856,6 +859,7 @@ class KubernetesDriver(Driver):
             raise
 
     def _wait_for_running_container(self, name, deadline):
+        delay = 1
         while True:
             pod = self.client.read_namespaced_pod_status(name=name, namespace=self.namespace)
             phase = pod.status.phase
@@ -868,9 +872,11 @@ class KubernetesDriver(Driver):
                     raise StartupError(f"Cannot upload to pod {name}: container terminated")
                 if phase == "Running" and container.state.running is not None:
                     return
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise TimeoutError(f"Timed out waiting to upload to pod {name}: container is not running (phase {phase})")
-            sleep(1)
+            sleep(min(delay, remaining))
+            delay = min(delay * 2, MAX_POD_POLL_SECONDS)
 
     def _append_upload_chunk(self, name, dst_path, deadline, chunk, remote_payload, redirect):
         self._exec_checked(
