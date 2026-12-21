@@ -294,7 +294,7 @@ class WasabiEngine(EngineBase):
             f"{self.args.image_prefix}wasabi-coordinator:{get_backend_version(self.architecture())}",
             ports={37128: 37128},
             env={"ADDR_BTC_NODE": node, "WASABI_BIND": "http://0.0.0.0:37128"},
-            **resources("wasabi-coordinator"),
+            **resources("wasabi-coordinator", client_count=len(self.scenario.wallets)),
         )
 
     def start_wasabi_coordinator(self):

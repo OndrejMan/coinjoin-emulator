@@ -326,12 +326,14 @@ class KubernetesDriver(Driver):
         return selector
 
     def build_pod_manifest(self, name, image, env, ports, cpu, memory,
-                            user_id=None, volumes=None, command=None, group_id=None):
+                            user_id=None, volumes=None, command=None, group_id=None, *, cpu_limit=None):
         if ports is None:
             ports = {}
         if env is None:
             env = {}
 
+        if cpu_limit is None:
+            cpu_limit = cpu * LIMIT_MULTIPLIER
         volume_mounts, pod_volumes = _host_path_volumes(volumes)
 
         security_context = {
@@ -376,7 +378,7 @@ class KubernetesDriver(Driver):
                         "volumeMounts": volume_mounts,
                         "securityContext": security_context,
                         "resources": {
-                            "limits": {"cpu": cpu * LIMIT_MULTIPLIER, "memory": f"{memory * LIMIT_MULTIPLIER}Mi"},
+                            "limits": {"cpu": cpu_limit, "memory": f"{memory * LIMIT_MULTIPLIER}Mi"},
                             "requests": {"cpu": cpu, "memory": f"{memory}Mi"},
                         },
                         # Keep the image ENTRYPOINT unless the caller overrides it
@@ -431,6 +433,7 @@ class KubernetesDriver(Driver):
         return self.build_pod_manifest(
             spec.name, spec.image, opts.get("env"), opts.get("ports"), opts.get("cpu"), opts.get("memory"),
             opts.get("run_as_user"), opts.get("volumes"), opts.get("command"), opts.get("run_as_group"),
+            cpu_limit=opts.get("cpu_limit"),
         )
 
     def _release(self, name, image, env, ports, cpu, memory, run_as_user, kwargs):
@@ -508,6 +511,7 @@ class KubernetesDriver(Driver):
             pod_manifest = self.build_pod_manifest(
                 name, image, env, ports, cpu, memory, run_as_user,
                 kwargs.get("volumes"), kwargs.get("command"), kwargs.get("run_as_group"),
+                cpu_limit=kwargs.get("cpu_limit"),
             )
             self._create_pod(resource, pod_manifest)
 

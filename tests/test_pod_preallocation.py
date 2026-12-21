@@ -9,11 +9,12 @@ import pytest
 from kubernetes.client.exceptions import ApiException
 
 from manager.driver.kubernetes import START_GATE
+from manager.driver.openshift import OpenshiftDriver
 from manager.engine.configuration import ScenarioConfig, WalletConfig
 from manager.engine.joinmarket_engine import JoinmarketEngine
 from manager.engine.wasabi_engine import WasabiEngine
 from manager.exceptions import KubernetesResourceQuotaError, PodReservationError, StartupError, StartupQuotaError
-from manager.resources import MODEL
+from manager.resources import MODEL, resources
 from tests.test_kubernetes_driver_contract import driver
 from tests.test_pipeline_contract import load_entrypoint
 
@@ -79,13 +80,73 @@ def test_resource_model_matches_the_pods_and_services_sent_to_kubernetes(cluster
     for role, pod, service in zip(roles, pods, services, strict=True):
         profile = MODEL["containers"][role]
         cpu, mib = profile["cpu"], profile["memory_mib"]
+        cpu_limit = profile.get("cpu_limit", cpu * 1.5)
+        if role == "wasabi-coordinator":
+            cpu_limit = profile["small_run"]["cpu_limit"]
         container = pod.kwargs["body"]["spec"]["containers"][0]
         assert container["resources"] == {
             "requests": {"cpu": cpu, "memory": f"{mib}Mi"},
-            "limits": {"cpu": cpu * 1.5, "memory": f"{mib * 1.5}Mi"},
+            "limits": {"cpu": cpu_limit, "memory": f"{mib * 1.5}Mi"},
         }
         spec = service.kwargs["body"]["spec"]
         assert spec["type"] == "NodePort" and len(spec["ports"]) == profile["node_ports"]
+
+
+@pytest.mark.parametrize("version", ["2.6.0", "latest"])
+@pytest.mark.parametrize("count,limit", [(27, 4), (28, 6)])
+@pytest.mark.parametrize("preallocate", [False, True])
+def test_coordinator_limit_counts_all_scenario_wallets(cluster, version, count, limit, preallocate):
+    engine = engine_for(cluster, version)
+    engine.scenario.wallets = [WalletConfig(funds=[1]) for _ in range(count)]
+    engine.scenario.wallets[-1].delay_rounds = 2
+    node = cluster.service_address("btc-node")
+    if preallocate:
+        cluster.preallocate([engine.coordinator_container(node)])
+    else:
+        cluster.client.create_namespaced_pod.side_effect = None
+    engine.coordinator_container(node).start(cluster)
+    cluster.client.create_namespaced_pod.assert_called_once()
+    pod = cluster.client.create_namespaced_pod.call_args.kwargs["body"]
+    assert pod["spec"]["containers"][0]["resources"] == {
+        "requests": {"cpu": 2, "memory": "2048Mi"},
+        "limits": {"cpu": limit, "memory": "3072.0Mi"},
+    }
+
+
+def test_changed_coordinator_tier_cannot_release_an_undersized_reservation(cluster):
+    engine = engine_for(cluster)
+    engine.scenario.wallets = [WalletConfig(funds=[1]) for _ in range(27)]
+    node = cluster.service_address("btc-node")
+    cluster.preallocate([engine.coordinator_container(node)])
+    engine.scenario.wallets.append(WalletConfig(funds=[1]))
+    with pytest.raises(PodReservationError, match="differs from the reserved pod"):
+        engine.coordinator_container(node).start(cluster)
+    cluster.client.patch_namespaced_pod.assert_not_called()
+
+
+def test_smaller_requests_preserve_cpu_limits_for_bursts():
+    for role, request, limit in [
+        ("btc-node", 1, 3),
+        ("wasabi-backend", 2, 3),
+        ("wasabi-client-distributor", 0.5, 1.5),
+        ("wasabi-client", 0.1, 0.151),
+    ]:
+        options = resources(role)
+        assert (options["cpu"], options["cpu_limit"]) == (request, limit)
+
+
+def test_openshift_passes_the_explicit_cpu_limit_to_the_pod():
+    instance = object.__new__(OpenshiftDriver)
+    instance.run_id = None
+    instance.in_cluster = False
+    instance.pull_secret_path = None
+    instance.ensure_service_account = Mock()
+    instance._create_and_wait_for_pod = Mock()
+    instance.run("btc-node", "node:latest", **resources("btc-node"))
+    pod = instance._create_and_wait_for_pod.call_args.args[0]
+    sizes = pod["spec"]["containers"][0]["resources"]
+    assert sizes["requests"]["cpu"] == 1
+    assert sizes["limits"]["cpu"] == 3
 
 
 @pytest.mark.parametrize("version,count", [("2.0.3", 6), ("2.6.0", 7), ("latest", 6), ("joinmarket", 7)])

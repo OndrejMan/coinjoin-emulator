@@ -29,7 +29,7 @@ def engine() -> WasabiEngine:
     instance.driver = Mock()
     instance.driver.run.return_value = ("wasabi-coordinator", {37128: 37128}, None)
     instance.versions = {"2.6.0"}
-    instance.scenario = SimpleNamespace(backend=None)
+    instance.scenario = ScenarioConfig("test", 10, 0, "2.6.0", [])
     return instance
 
 
@@ -53,6 +53,7 @@ def test_the_coordinator_is_restarted_after_a_transient_failure() -> None:
 
     instance.driver.stop.assert_called_once_with("wasabi-coordinator")
     assert instance.driver.run.call_count == 2
+    assert [call.kwargs["cpu_limit"] for call in instance.driver.run.call_args_list] == [4, 4]
     assert [call.args[2] for call in instance.driver.upload.call_args_list] == [
         "/home/wasabi/coordinator-config.json",
         "/home/wasabi/coordinator-config.ready",
