@@ -11,6 +11,7 @@ from threading import Event, Lock
 from time import sleep
 from zoneinfo import ZoneInfo
 
+from manager import pod_overrides
 from manager.btc_node import BtcNode
 from manager.driver import ContainerSpec
 from manager.engine.base.manifest import write_producer_label_manifest
@@ -56,6 +57,7 @@ def _has_fidelity_bond(wallet):
 
 
 class EngineBase:
+    _pod_profiles: dict[str, ContainerResources] | None = None
     _wallet_start_cancelled: Event | None = None
 
     def __init__(self, args, driver, log_src_path):
@@ -160,7 +162,18 @@ class EngineBase:
         """Yield the services and wallets in dependency order, without starting them."""
         raise NotImplementedError
 
+    def configure_pod_resources(self, text: str) -> None:
+        """Validate all roles before creating any pods, including delayed wallets."""
+        self._pod_profiles = pod_overrides.resolve(text, {
+            role: self._default_resources(role) for role in self.pod_resource_roles()
+        })
+
+    def pod_resource_roles(self) -> set[str]:
+        raise NotImplementedError
+
     def container_resources(self, role: str) -> ContainerResources:
+        if self._pod_profiles is not None:
+            return self._pod_profiles[role]
         return self._default_resources(role)
 
     def _default_resources(self, role: str) -> ContainerResources:
@@ -504,6 +517,8 @@ class EngineBase:
                 json.dump(self.scenario.to_dict(), f, indent=2)
                 print("- stored scenario")
 
+            if self._pod_profiles is not None:
+                pod_overrides.record(experiment_path, self._pod_profiles)
             self.store_engine_data(data_path)
 
             stored_blocks = 0

@@ -191,6 +191,17 @@ to the emulator. Regenerate the pipeline snapshot and the Lab's offline costs
 as described in the pipeline's `docs/architecture.md` under Emulation quota.
 The controller and uploader belong to the pipeline and share a separate pod.
 
+For one Kubernetes or OpenShift run, pass a JSON object after `run` with
+`--pod-resources '{"wasabi-client":{"cpu_request":0.1},"btc-node":{"memory_limit_mib":768}}'`.
+Use active role names from the export. Each setting applies to every pod of that
+role. CPU fields `cpu_request` and `cpu_limit` use positive cores in steps of
+0.001. Memory fields `memory_request_mib` and `memory_limit_mib` use positive
+integer MiB. The manager selects the version and size defaults first, then
+replaces only the supplied fields. Changing a request leaves its limit intact.
+Requests above the resulting limits and inactive roles fail before startup.
+With overrides enabled the log archive includes `coinjoin_emulator_data/pod_resources.json`
+with the effective requests and limits for each role.
+
 The `kubernetes` driver relies on used images being accessible publicly from [DockerHub](https://hub.docker.com/). For that, build the images in `containers` directory manually and upload them to the registry. Afterwards, specify the image prefix using `--image-prefix` option when starting the simulation.
 
 In case *NodePorts* are not supported by your cluster, you may also need to run a proxy to access the services, e.g., [Shadowsocks](https://shadowsocks.org/). Use the `--proxy` option to specify the address of the proxy.
