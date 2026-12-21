@@ -24,7 +24,7 @@ from manager.exceptions import KubernetesResourceQuotaError, StartupError
 from manager.resources import ContainerResources
 
 NODE_RESOURCES = ContainerResources.for_role("btc-node")
-BACKEND_RESOURCES = ContainerResources.for_role("wasabi-backend")
+BACKEND_RESOURCES = ContainerResources.for_role("wasabi-backend", client_count=3)
 
 
 def driver(**overrides: object) -> KubernetesDriver:

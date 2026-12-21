@@ -162,8 +162,15 @@ CPU and memory requests and limits. It applies the multiplier to memory and to
 CPU only when the role has no explicit CPU limit. Kubernetes and OpenShift use
 the resolved values directly.
 
-The Wasabi coordinator requests 2 cores. Its `small_run` limit is 4 cores for up to
-27 scenario wallets, inclusive. Starting at 28 wallets the limit is 6 cores.
+Wasabi roles inherit the base profile and apply `small_run` overrides through
+27 scenario wallets, inclusive. Memory limits are 1.5 times the request.
+
+| Pod | CPU request / limit (≤27) | Memory request (≤27) | CPU request / limit (≥28) | Memory request (≥28) |
+| --- | --- | --- | --- | --- |
+| Backend | 1.25 / 3 | 768 MiB | 2 / 3 | 1024 MiB |
+| Coordinator | 2 / 4 | 1536 MiB | 2 / 6 | 2048 MiB |
+| Standard client | 0.1 / 0.151 | 512 MiB | 0.1 / 0.151 | 640 MiB |
+
 Count every wallet, including delayed starts, and exclude the distributor. Reservation,
 launch and retries use the same definition. Each engine pod has one Service.
 The tests in `tests/test_pod_preallocation.py` compare the model with the pod and

@@ -231,7 +231,7 @@ class WasabiEngine(EngineBase):
             f"{self.args.image_prefix}wasabi-backend:{get_backend_version(self.architecture())}",
             ports={37127: 37127},
             env={"WASABI_BIND": "http://0.0.0.0:37127", "ADDR_BTC_NODE": node},
-            resources=ContainerResources.for_role("wasabi-backend"),
+            resources=ContainerResources.for_role("wasabi-backend", client_count=len(self.scenario.wallets)),
         )
 
     def start_wasabi_backend(self):
@@ -479,7 +479,7 @@ class WasabiEngine(EngineBase):
             f"{self.args.image_prefix}wasabi-client:{version}",
             env=client_env,
             ports={37128: 37132 + idx},
-            resources=ContainerResources.for_role(client_resource_role(version)),
+            resources=ContainerResources.for_role(client_resource_role(version), client_count=len(self.scenario.wallets)),
         )
 
     def start_client(self, idx: int, wallet: WalletConfig | None = None):
