@@ -73,7 +73,7 @@ def test_the_run_stops_clients_before_settlement_after_the_round_limit() -> None
 
 
 def client_env(
-    version: str, wasabi: WasabiConfig, *, default_target: int | None = None, reported: int | None = None
+    version: str, wasabi: WasabiConfig | None, *, default_target: int | None = None, reported: int | None = None
 ) -> dict[str, str]:
     engine = split_engine()
     if version == "latest":
@@ -132,6 +132,19 @@ def test_without_target_keeps_the_native_profile(version, capsys) -> None:
     assert "WASABI_ANON_SCORE_TARGET" not in env
     assert "WASABI_REDCOIN_ISOLATION" not in env
     assert "redcoin isolation setting ignored" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("version", ["2.0.3", "2.0.4", "2.0.4.1", "2.0.5"])
+def test_legacy_targets_preserve_wallet_overrides_without_rpc_verification(version: str) -> None:
+    inherited = client_env(version, None, default_target=5)
+    assert inherited["WASABI_ANON_SCORE_TARGET"] == "5"
+
+    isolation = client_env(version, WasabiConfig(redcoin_isolation=False), default_target=5)
+    assert "WASABI_ANON_SCORE_TARGET" not in isolation
+    assert isolation["WASABI_REDCOIN_ISOLATION"] == "False"
+
+    explicit = client_env(version, WasabiConfig(anon_score_target="007"), default_target=5)
+    assert explicit["WASABI_ANON_SCORE_TARGET"] == "007"
 
 
 def test_disabled_redcoin_isolation_reaches_the_patched_client() -> None:

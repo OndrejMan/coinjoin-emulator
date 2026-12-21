@@ -31,7 +31,7 @@ from manager.wasabi_backend_factory import (
 from manager.wasabi_backend_protocol import WasabiBackendProtocol
 from manager.wasabi_clients import WasabiClient
 from manager.wasabi_coordinator_protocol import WasabiCoordinatorProtocol
-from manager.wasabi_versions import client_resource_role, version_at_least, version_below
+from manager.wasabi_versions import RPC_TARGET_VERSIONS, client_resource_role, version_at_least, version_below
 
 SUCCESSFUL_BROADCAST_RE = re.compile(
     r"successfully\s+broadcast(?:ed)?\s+(?:the\s+)?coinjoin(?:\s+transaction)?:\s*([0-9a-f]{64})",
@@ -39,6 +39,7 @@ SUCCESSFUL_BROADCAST_RE = re.compile(
 )
 WASABI_COORDINATOR_LOG_PATH = "/home/wasabi/.walletwasabi/coordinator/Logs.txt"
 WASABI_CLIENT_DATA_PATH = "/home/wasabi/.walletwasabi/client/"
+ANON_SCORE_TARGET_ENV = "WASABI_ANON_SCORE_TARGET"
 # Written by the run.sh of the latest images into the data each container stores.
 WASABI_UPSTREAM_RECORD = "wasabi-upstream.json"
 WASABI_SETTLEMENT_BLOCKS_AFTER_LIMIT = 3
@@ -442,9 +443,7 @@ class WasabiEngine(EngineBase):
         version = wallet.version or self.scenario.default_version
 
         wasabi_config = wallet.wasabi
-        anon_score_target = (
-            wasabi_config.anon_score_target if wasabi_config else self.scenario.default_anon_score_target
-        )
+        anon_score_target = self.scenario.wallet_target(wallet)
         redcoin_isolation = (
             wasabi_config.redcoin_isolation if wasabi_config else self.scenario.default_redcoin_isolation
         )
@@ -462,7 +461,6 @@ class WasabiEngine(EngineBase):
             )
 
         if version_at_least(version, "2.6.0"):
-            anon_score_target = self.scenario.wallet_target(wallet)
             if redcoin_isolation is not None:
                 warn(f"WARNING: redcoin isolation setting ignored for wallet {idx}: {version} keeps it on")
             redcoin_isolation = None
@@ -470,7 +468,7 @@ class WasabiEngine(EngineBase):
         name = f"wasabi-client-{idx:03}"
         optional_env = {
             **service_env,
-            "WASABI_ANON_SCORE_TARGET": (str(anon_score_target) if anon_score_target else None),
+            ANON_SCORE_TARGET_ENV: str(anon_score_target) if anon_score_target else None,
             "WASABI_REDCOIN_ISOLATION": (str(redcoin_isolation) if redcoin_isolation is not None else None),
         }
 
@@ -491,6 +489,7 @@ class WasabiEngine(EngineBase):
             raise ValueError("wallet parameter is required")
         version = wallet.version or self.scenario.default_version
         spec = self.client_container(idx, wallet, self.wasabi_service_env())
+        target = spec.options["env"].get(ANON_SCORE_TARGET_ENV)
         name = spec.name
         sleep(random.random() * 3)
         if self._wallet_start_cancelled is not None and self._wallet_start_cancelled.is_set():
@@ -521,10 +520,9 @@ class WasabiEngine(EngineBase):
         if not client.wait_wallet(timeout=120):
             print(f"- could not start {name} (application timeout {time() - start} seconds)")
             return None
-        target = self.scenario.wallet_target(wallet)
-        if target is not None:
+        if target is not None and version in RPC_TARGET_VERSIONS:
             actual = client.get_wallet_info(timeout=5).get("anonScoreTarget")
-            if actual != target:
+            if actual != int(target):
                 raise RuntimeError(f"{name}: requested anonScoreTarget={target}, getwalletinfo returned {actual!r}")
             print(f"- {name} verified anonScoreTarget={actual} via getwalletinfo")
         print(f"- started {client.name} (wait took {time() - start} seconds)")

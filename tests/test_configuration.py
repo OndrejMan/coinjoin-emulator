@@ -293,11 +293,12 @@ def test_wallet_target_precedence_and_round_trip(tmp_path: Path, version: str) -
     data["wallets"].extend([
         {"funds": [100000], "wasabi": {"redcoin_isolation": True, "anon_score_target": None}},
         {"funds": [100000]},
-        {"funds": [100000], "version": "2.0.5", "wasabi": {"anon_score_target": 1_000_000}},
+        {"funds": [100000], "version": "2.0.5", "wasabi": {"anon_score_target": "007"}},
+        {"funds": [100000], "version": "2.0.5", "wasabi": {"redcoin_isolation": True}},
     ])
     scenario = load_scenario(tmp_path, data)
     reloaded = load_scenario(tmp_path, scenario.to_dict())
-    assert [reloaded.wallet_target(w) for w in reloaded.wallets] == [35, 1_000_000, 1_000_000, None]
+    assert [reloaded.wallet_target(w) for w in reloaded.wallets] == [35, 1_000_000, 1_000_000, "007", None]
 
 
 @pytest.mark.parametrize("target", [-1, 0, 1, 2.5, True, "bad"])

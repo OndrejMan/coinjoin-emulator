@@ -5,7 +5,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from manager.wasabi_versions import LATEST, version_below
+from manager.wasabi_versions import RPC_TARGET_VERSIONS, version_below
 
 
 class JoinMarketRole(Enum):
@@ -129,11 +129,12 @@ class ScenarioConfig:
         for wallet in self.wallets:
             self.wallet_target(wallet)
 
-    def wallet_target(self, wallet: WalletConfig) -> int | None:
-        """Resolve the target to set and verify when creating a wallet through Wasabi RPC."""
-        if (wallet.version or self.default_version) not in ("2.6.0", LATEST):
-            return None
+    def wallet_target(self, wallet: WalletConfig) -> int | str | None:
+        """Resolve the requested anonymity target before applying client support checks."""
         target = wallet.wasabi.anon_score_target if wallet.wasabi else None
+        if (wallet.version or self.default_version) not in RPC_TARGET_VERSIONS:
+            # Legacy clients inherit defaults only when the entire Wasabi config is absent.
+            return target if wallet.wasabi else self.default_anon_score_target
         if target is None:
             target = self.default_anon_score_target
         if target is None:
