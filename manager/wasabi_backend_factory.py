@@ -7,7 +7,7 @@ from manager.wasabi_backend_26 import WasabiBackend26
 from manager.wasabi_backend_protocol import WasabiBackendProtocol
 from manager.wasabi_coordinator import WasabiCoordinator
 from manager.wasabi_coordinator_protocol import WasabiCoordinatorProtocol
-from manager.wasabi_versions import LATEST, has_backend, version_at_least
+from manager.wasabi_versions import LATEST, has_backend, has_coordinator
 
 
 class BackendArchitecture(Enum):
@@ -47,7 +47,7 @@ def detect_backend_architecture(versions: set[str]) -> BackendArchitecture:
                 f"backend, and every wallet and the distributor must then use {LATEST!r}"
             )
         return BackendArchitecture.COORDINATOR_ONLY
-    if any(version_at_least(version, "2.6.0") for version in versions):
+    if any(has_coordinator(version) for version in versions):
         return BackendArchitecture.SPLIT
     return BackendArchitecture.LEGACY
 

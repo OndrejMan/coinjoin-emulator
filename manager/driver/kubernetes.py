@@ -19,7 +19,7 @@ from kubernetes.client.exceptions import ApiException
 from kubernetes.stream import stream
 
 from manager.exceptions import KubernetesResourceQuotaError, PodReservationError, StartupError
-from manager.resources import LIMIT_MULTIPLIER
+from manager.resources import ContainerResources, pod_resources
 
 from . import RESERVED_PORT_RANGE, RESERVED_PORTS_SYSCTL, ContainerSpec, Driver
 from .kubernetes_file import READ_APPENDS, PodFile
@@ -325,15 +325,13 @@ class KubernetesDriver(Driver):
             selector += f",{OWNER_LABEL}={owner}"
         return selector
 
-    def build_pod_manifest(self, name, image, env, ports, cpu, memory,
-                            user_id=None, volumes=None, command=None, group_id=None, *, cpu_limit=None):
+    def build_pod_manifest(self, name, image, env, ports, resources: ContainerResources,
+                           user_id=None, volumes=None, command=None, group_id=None):
         if ports is None:
             ports = {}
         if env is None:
             env = {}
 
-        if cpu_limit is None:
-            cpu_limit = cpu * LIMIT_MULTIPLIER
         volume_mounts, pod_volumes = _host_path_volumes(volumes)
 
         security_context = {
@@ -377,10 +375,7 @@ class KubernetesDriver(Driver):
                         ],
                         "volumeMounts": volume_mounts,
                         "securityContext": security_context,
-                        "resources": {
-                            "limits": {"cpu": cpu_limit, "memory": f"{memory * LIMIT_MULTIPLIER}Mi"},
-                            "requests": {"cpu": cpu, "memory": f"{memory}Mi"},
-                        },
+                        "resources": pod_resources(resources),
                         # Keep the image ENTRYPOINT unless the caller overrides it
                         **({"command": command} if command is not None else {}),
                     }
@@ -431,17 +426,18 @@ class KubernetesDriver(Driver):
     def _manifest(self, spec):
         opts = spec.options
         return self.build_pod_manifest(
-            spec.name, spec.image, opts.get("env"), opts.get("ports"), opts.get("cpu"), opts.get("memory"),
+            spec.name, spec.image, opts.get("env"), opts.get("ports"), spec.resources,
             opts.get("run_as_user"), opts.get("volumes"), opts.get("command"), opts.get("run_as_group"),
-            cpu_limit=opts.get("cpu_limit"),
         )
 
-    def _release(self, name, image, env, ports, cpu, memory, run_as_user, kwargs):
+    def _release(self, name, image, env, ports, resources, run_as_user, kwargs):
         assert self._prepared is not None
         spec, manifest, index = self._prepared[name]
-        expected = dict(spec.options)
-        actual = dict(kwargs, env=env, ports=ports, cpu=cpu, memory=memory, run_as_user=run_as_user)
-        if image != spec.image or any(actual.get(k) != expected.get(k) for k in actual.keys() | expected.keys()):
+        expected = spec.options
+        actual = dict(kwargs, env=env, ports=ports, run_as_user=run_as_user)
+        if image != spec.image or resources != spec.resources or any(
+            actual.get(k) != expected.get(k) for k in actual.keys() | expected.keys()
+        ):
             raise PodReservationError(f"Launch definition differs from the reserved pod {name}")
         self._release_gate(name, self._pod_uids[self.resource_name(name)], index)
         del self._prepared[name]
@@ -498,20 +494,19 @@ class KubernetesDriver(Driver):
         image,
         env=None,
         ports=None,
-        cpu=None,
-        memory=None,
+        *,
+        resources: ContainerResources,
         run_as_user=None,
         **kwargs
     ):
         resource = self.resource_name(name)
         prepared = self._prepared is not None and name in self._prepared
         if prepared:
-            pod_manifest = self._release(name, image, env, ports, cpu, memory, run_as_user, kwargs)
+            pod_manifest = self._release(name, image, env, ports, resources, run_as_user, kwargs)
         else:
             pod_manifest = self.build_pod_manifest(
-                name, image, env, ports, cpu, memory, run_as_user,
+                name, image, env, ports, resources, run_as_user,
                 kwargs.get("volumes"), kwargs.get("command"), kwargs.get("run_as_group"),
-                cpu_limit=kwargs.get("cpu_limit"),
             )
             self._create_pod(resource, pod_manifest)
 

@@ -4,6 +4,8 @@ from abc import ABC, abstractmethod
 from io import BytesIO
 from multiprocessing.pool import ThreadPool
 
+from manager.resources import ContainerResources
+
 MANAGED_LABEL = "coinjoin-emulator.managed"
 NAMESPACE_LABEL = "coinjoin-emulator.namespace"
 RUN_ID_LABEL = "coinjoin-emulator.run-id"
@@ -112,14 +114,15 @@ def warn_if_host_ports_unreserved(
 class ContainerSpec:
     """One definition for reserving a pod and starting its container later."""
 
-    def __init__(self, name: str, image: str, **options):
+    def __init__(self, name: str, image: str, *, resources: ContainerResources, **options):
         self.name = name
         self.image = image
+        self.resources = resources
         self.options = options
 
     def start(self, driver):
         try:
-            return driver.run(self.name, self.image, **self.options)
+            return driver.run(self.name, self.image, resources=self.resources, **self.options)
         except Exception as error:
             error.add_note(f"Could not start container {self.name}")
             raise
@@ -145,8 +148,8 @@ class Driver(ABC):
         image,
         env=None,
         ports=None,
-        cpu=None,
-        memory=None,
+        *,
+        resources: ContainerResources,
         **kwargs
     ):
         pass

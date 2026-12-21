@@ -157,8 +157,10 @@ With `--preallocate-pods`, the manager creates all pods and Services before any 
 
 [`manager/resources.json`](manager/resources.json) (schema 2) defines each engine
 role's CPU request (`cpu`, in cores), memory request (`memory_mib`) and NodePort count.
-Kubernetes and OpenShift use `cpu_limit` when present. The multiplier applies to
-memory and to CPU only for roles without an explicit CPU limit.
+The manager resolves each role into one immutable `ContainerResources` value with
+CPU and memory requests and limits. It applies the multiplier to memory and to
+CPU only when the role has no explicit CPU limit. Kubernetes and OpenShift use
+the resolved values directly.
 
 The Wasabi coordinator requests 2 cores. Its `small_run` limit is 4 cores for up to
 27 scenario wallets, inclusive. Starting at 28 wallets the limit is 6 cores.
@@ -167,10 +169,11 @@ launch and retries use the same definition. Each engine pod has one Service.
 The tests in `tests/test_pod_preallocation.py` compare the model with the pod and
 Service manifests for Wasabi and JoinMarket.
 
-Before rollout, the pipeline and Scenario Lab must support schema 2 and select the
-coordinator limit using the same wallet count. Update the pipeline's packaged copy
-and regenerate Scenario Lab's costs as described in the pipeline's
-`docs/architecture.md` under Emulation quota.
+Run `python3 -m manager.resources` in the emulator checkout to export the resolved
+Kubernetes quantities, size variants and client version rules (schema 3). The
+export uses only the Python standard library. The source JSON remains private
+to the emulator. Regenerate the pipeline snapshot and the Lab's offline costs
+as described in the pipeline's `docs/architecture.md` under Emulation quota.
 The controller and uploader belong to the pipeline and share a separate pod.
 
 The `kubernetes` driver relies on used images being accessible publicly from [DockerHub](https://hub.docker.com/). For that, build the images in `containers` directory manually and upload them to the registry. Afterwards, specify the image prefix using `--image-prefix` option when starting the simulation.

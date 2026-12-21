@@ -9,6 +9,7 @@ import pytest
 
 from manager.driver import managed_label_filters, managed_labels, warn_if_host_ports_unreserved
 from manager.driver.docker import DockerDriver
+from manager.resources import ContainerResources
 
 
 def driver() -> DockerDriver:
@@ -41,7 +42,9 @@ def test_build_forwards_dockerfile_build_arguments() -> None:
 def test_containers_are_addressed_by_name_on_the_bridge_network() -> None:
     instance = driver()
 
-    endpoint = instance.run("jcs-000", "jcs:latest", ports={28183: 28185}, cpu=0.1, memory=64)
+    endpoint = instance.run(
+        "jcs-000", "jcs:latest", ports={28183: 28185}, resources=ContainerResources.for_role("joinmarket-client")
+    )
 
     assert endpoint == ("jcs-000", {28183: 28185}, None)
     assert instance.client.containers.run.call_args.kwargs["labels"] == managed_labels(

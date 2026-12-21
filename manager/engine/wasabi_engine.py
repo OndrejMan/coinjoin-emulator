@@ -19,7 +19,7 @@ from manager.engine.configuration import ScenarioConfig, WalletConfig, WasabiCon
 from manager.engine.engine_base import EngineBase
 from manager.engine.postmix_spends import PostmixSpendSchedule
 from manager.exceptions import PodReservationError
-from manager.resources import resources
+from manager.resources import ContainerResources
 from manager.wasabi_backend_factory import (
     BackendArchitecture,
     create_backend,
@@ -31,7 +31,7 @@ from manager.wasabi_backend_factory import (
 from manager.wasabi_backend_protocol import WasabiBackendProtocol
 from manager.wasabi_clients import WasabiClient
 from manager.wasabi_coordinator_protocol import WasabiCoordinatorProtocol
-from manager.wasabi_versions import version_at_least, version_below
+from manager.wasabi_versions import client_resource_role, version_at_least, version_below
 
 SUCCESSFUL_BROADCAST_RE = re.compile(
     r"successfully\s+broadcast(?:ed)?\s+(?:the\s+)?coinjoin(?:\s+transaction)?:\s*([0-9a-f]{64})",
@@ -231,7 +231,7 @@ class WasabiEngine(EngineBase):
             f"{self.args.image_prefix}wasabi-backend:{get_backend_version(self.architecture())}",
             ports={37127: 37127},
             env={"WASABI_BIND": "http://0.0.0.0:37127", "ADDR_BTC_NODE": node},
-            **resources("wasabi-backend"),
+            resources=ContainerResources.for_role("wasabi-backend"),
         )
 
     def start_wasabi_backend(self):
@@ -294,7 +294,7 @@ class WasabiEngine(EngineBase):
             f"{self.args.image_prefix}wasabi-coordinator:{get_backend_version(self.architecture())}",
             ports={37128: 37128},
             env={"ADDR_BTC_NODE": node, "WASABI_BIND": "http://0.0.0.0:37128"},
-            **resources("wasabi-coordinator", client_count=len(self.scenario.wallets)),
+            resources=ContainerResources.for_role("wasabi-coordinator", client_count=len(self.scenario.wallets)),
         )
 
     def start_wasabi_coordinator(self):
@@ -379,7 +379,7 @@ class WasabiEngine(EngineBase):
             f"{self.args.image_prefix}wasabi-client:{distributor_version}",
             env=env,
             ports={37128: 37131},
-            **resources("wasabi-client-distributor"),
+            resources=ContainerResources.for_role("wasabi-client-distributor"),
         )
 
     def start_distributor(self):
@@ -474,13 +474,12 @@ class WasabiEngine(EngineBase):
         # which has no representation for an unset value.
         client_env = {key: value for key, value in optional_env.items() if value is not None}
 
-        legacy = version_below(version, "2.0.4")
         return ContainerSpec(
             name,
             f"{self.args.image_prefix}wasabi-client:{version}",
             env=client_env,
             ports={37128: 37132 + idx},
-            **resources("wasabi-client-legacy" if legacy else "wasabi-client"),
+            resources=ContainerResources.for_role(client_resource_role(version)),
         )
 
     def start_client(self, idx: int, wallet: WalletConfig | None = None):
