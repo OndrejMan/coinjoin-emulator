@@ -84,10 +84,10 @@ def test_resource_model_matches_the_pods_and_services_sent_to_kubernetes(cluster
     roles = ["btc-node", *base, *([client] * len(engine.scenario.wallets))]
     for role, pod, service in zip(roles, pods, services, strict=True):
         profile = model["containers"][role]
+        tier = "small_run" if "wasabi-coordinator" in base else "integrated_small_run"
+        profile = profile | profile.get(tier, {})
         cpu, mib = profile["cpu"], profile["memory_mib"]
         cpu_limit = profile.get("cpu_limit", cpu * 1.5)
-        if role == "wasabi-coordinator":
-            cpu_limit = profile["small_run"]["cpu_limit"]
         container = pod.kwargs["body"]["spec"]["containers"][0]
         assert container["resources"] == {
             "requests": {"cpu": cpu, "memory": f"{mib}Mi"},
@@ -113,8 +113,8 @@ def test_coordinator_limit_counts_all_scenario_wallets(cluster, version, count, 
     cluster.client.create_namespaced_pod.assert_called_once()
     pod = cluster.client.create_namespaced_pod.call_args.kwargs["body"]
     assert pod["spec"]["containers"][0]["resources"] == {
-        "requests": {"cpu": 2, "memory": "2048Mi"},
-        "limits": {"cpu": limit, "memory": "3072.0Mi"},
+        "requests": {"cpu": 1 if count <= 27 else 2, "memory": "1024Mi" if count <= 27 else "2048Mi"},
+        "limits": {"cpu": limit, "memory": "1536.0Mi" if count <= 27 else "3072.0Mi"},
     }
 
 
@@ -130,14 +130,16 @@ def test_changed_coordinator_tier_cannot_release_an_undersized_reservation(clust
 
 
 def test_smaller_requests_preserve_cpu_limits_for_bursts():
-    for role, request, limit in [
-        ("btc-node", 1, 3),
-        ("wasabi-backend", 2, 3),
-        ("wasabi-client-distributor", 0.5, 1.5),
-        ("wasabi-client", 0.1, 0.151),
+    for role, request, limit, memory in [
+        ("btc-node", 0.25, 3, 256),
+        ("wasabi-backend", 0.25, 3, 640),
+        ("wasabi-coordinator", 1, 4, 1024),
+        ("wasabi-client-distributor", 0.15, 1.5, 512),
+        ("wasabi-client", 0.075, 0.151, 448),
     ]:
-        resources = ContainerResources.for_role(role)
+        resources = ContainerResources.for_role(role, client_count=17)
         assert (resources.cpu_request, resources.cpu_limit) == (request, limit)
+        assert (resources.memory_request_mib, resources.memory_limit_mib) == (memory, 1.5 * memory)
 
 
 def test_container_resources_expose_only_resolved_values():
@@ -152,14 +154,25 @@ def test_container_resources_expose_only_resolved_values():
 
 
 @pytest.mark.parametrize("count", [27, 28])
-def test_exported_profile_matches_the_coordinator_manifest(cluster, count):
+def test_exported_profiles_match_size_dependent_pods(cluster, count):
     engine = engine_for(cluster)
     engine.scenario.wallets = [WalletConfig(funds=[1]) for _ in range(count)]
-    cluster.preallocate([engine.coordinator_container("node")])
-    pod = cluster.client.create_namespaced_pod.call_args.kwargs["body"]
-    profile = export_profiles()["containers"]["wasabi-coordinator"]
-    selected = profile["small_run"] if count <= profile["small_run"]["max_clients"] else profile
-    assert pod["spec"]["containers"][0]["resources"] == {k: selected[k] for k in ("requests", "limits")}
+    engine.scenario.wallets[-1].delay_rounds = 2
+    cluster.preallocate([
+        engine.btc_node_container(),
+        engine.backend_container("node"),
+        engine.coordinator_container("node"),
+        engine.distributor_container({}),
+        engine.client_container(0, engine.scenario.wallets[0], {}),
+    ])
+    profiles = export_profiles()["containers"]
+    roles = ["btc-node", "wasabi-backend", "wasabi-coordinator", "wasabi-client-distributor", "wasabi-client"]
+    for role, call in zip(roles, cluster.client.create_namespaced_pod.call_args_list, strict=True):
+        profile = profiles[role]
+        assert profile["small_run"]["max_clients"] == 27
+        selected = profile["small_run"] if count <= 27 else profile
+        actual = call.kwargs["body"]["spec"]["containers"][0]["resources"]
+        assert actual == {k: selected[k] for k in ("requests", "limits")}
 
 
 def test_exported_layouts_cover_every_shipped_wasabi_client(cluster):
@@ -174,12 +187,17 @@ def test_exported_layouts_cover_every_shipped_wasabi_client(cluster):
         assert rule["backend"] == engine.runs_backend()
         assert rule["coordinator"] == engine.runs_coordinator()
         wallet = engine.scenario.wallets[0]
-        assert engine.client_container(0, wallet, {}).resources == ContainerResources.for_role(rule["client"])
+        assert engine.client_container(0, wallet, {}).resources == ContainerResources.for_role(
+            rule["client"], client_count=len(engine.scenario.wallets), separate_coordinator=rule["coordinator"]
+        )
 
 
-def test_coordinator_requires_the_scenario_size():
+@pytest.mark.parametrize(
+    "role", ["btc-node", "wasabi-backend", "wasabi-coordinator", "wasabi-client-distributor", "wasabi-client"]
+)
+def test_size_dependent_profile_requires_the_scenario_size(role):
     with pytest.raises(ValueError, match="client count"):
-        ContainerResources.for_role("wasabi-coordinator")
+        ContainerResources.for_role(role)
 
 
 def test_openshift_passes_the_explicit_cpu_limit_to_the_pod():
@@ -189,10 +207,10 @@ def test_openshift_passes_the_explicit_cpu_limit_to_the_pod():
     instance.pull_secret_path = None
     instance.ensure_service_account = Mock()
     instance._create_and_wait_for_pod = Mock()
-    instance.run("btc-node", "node:latest", resources=ContainerResources.for_role("btc-node"))
+    instance.run("btc-node", "node:latest", resources=ContainerResources.for_role("btc-node", client_count=17))
     pod = instance._create_and_wait_for_pod.call_args.args[0]
     sizes = pod["spec"]["containers"][0]["resources"]
-    assert sizes["requests"]["cpu"] == 1
+    assert sizes["requests"]["cpu"] == 0.25
     assert sizes["limits"]["cpu"] == 3
 
 
@@ -401,7 +419,7 @@ def test_missing_gate_and_foreign_denials_are_not_capacity_waits(cluster):
     denied.body = "forbidden: missing permission"
     cluster.client.create_namespaced_pod.side_effect = denied
     with pytest.raises(ApiException):
-        cluster.run("new", "image", ports={}, resources=ContainerResources.for_role("btc-node"))
+        cluster.run("new", "image", ports={}, resources=ContainerResources.for_role("btc-node", client_count=1))
 
 
 def test_client_recreate_preserves_quota_error(cluster):

@@ -161,6 +161,11 @@ class WasabiEngine(EngineBase):
         """Whether a separate coordinator runs; before 2.6.0 the backend coordinates."""
         return self.architecture() != BackendArchitecture.LEGACY
 
+    def _default_resources(self, role: str) -> ContainerResources:
+        return ContainerResources.for_role(
+            role, client_count=len(self.scenario.wallets), separate_coordinator=self.runs_coordinator()
+        )
+
     def wasabi_service_env(self) -> dict[str, str]:
         """Addresses of the node and the Wasabi services a client container needs."""
         if self.node is None:
@@ -231,7 +236,7 @@ class WasabiEngine(EngineBase):
             f"{self.args.image_prefix}wasabi-backend:{get_backend_version(self.architecture())}",
             ports={37127: 37127},
             env={"WASABI_BIND": "http://0.0.0.0:37127", "ADDR_BTC_NODE": node},
-            resources=ContainerResources.for_role("wasabi-backend"),
+            resources=self.container_resources("wasabi-backend"),
         )
 
     def start_wasabi_backend(self):
@@ -294,7 +299,7 @@ class WasabiEngine(EngineBase):
             f"{self.args.image_prefix}wasabi-coordinator:{get_backend_version(self.architecture())}",
             ports={37128: 37128},
             env={"ADDR_BTC_NODE": node, "WASABI_BIND": "http://0.0.0.0:37128"},
-            resources=ContainerResources.for_role("wasabi-coordinator", client_count=len(self.scenario.wallets)),
+            resources=self.container_resources("wasabi-coordinator"),
         )
 
     def start_wasabi_coordinator(self):
@@ -379,7 +384,7 @@ class WasabiEngine(EngineBase):
             f"{self.args.image_prefix}wasabi-client:{distributor_version}",
             env=env,
             ports={37128: 37131},
-            resources=ContainerResources.for_role("wasabi-client-distributor"),
+            resources=self.container_resources("wasabi-client-distributor"),
         )
 
     def start_distributor(self):
@@ -479,7 +484,7 @@ class WasabiEngine(EngineBase):
             f"{self.args.image_prefix}wasabi-client:{version}",
             env=client_env,
             ports={37128: 37132 + idx},
-            resources=ContainerResources.for_role(client_resource_role(version)),
+            resources=self.container_resources(client_resource_role(version)),
         )
 
     def start_client(self, idx: int, wallet: WalletConfig | None = None):
