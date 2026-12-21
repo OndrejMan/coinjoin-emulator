@@ -241,8 +241,12 @@ def seconds_or_off(value):
     return seconds
 
 
-def add_run_timeouts(run_subparser):
-    """The waits after which a run gives up, kept out of build_parser to keep it short."""
+def add_run_controls(run_subparser):
+    """Resource overrides and timeouts for a single run."""
+    run_subparser.add_argument(
+        "--pod-resources",
+        help="JSON overrides by emulator pod role (cpu_request, cpu_limit, memory_request_mib, memory_limit_mib)",
+    )
     run_subparser.add_argument(
         "--distributor-startup-timeout",
         type=positive_seconds,
@@ -383,7 +387,7 @@ def build_parser():
         default=os.getenv("COINJOIN_K8S_PREALLOCATE") == "1",
         help="Create all Kubernetes pods with scheduling gates before starting the first service.",
     )
-    add_run_timeouts(run_subparser)
+    add_run_controls(run_subparser)
     run_subparser.add_argument("--proxy", type=str, default="")
     run_subparser.add_argument("--namespace", type=str, default="coinjoin")
     run_subparser.add_argument("--reuse-namespace", action="store_true", default=False)
@@ -413,6 +417,8 @@ if __name__ == "__main__":
     parser = build_parser()
     args = parser.parse_args()
 
+    if getattr(args, "pod_resources", None) is not None and args.driver not in ("kubernetes", "openshift"):
+        parser.error("--pod-resources requires Kubernetes or OpenShift")
     if getattr(args, "preallocate_pods", False) and args.driver != "kubernetes":
         print("Pod preallocation requires --driver kubernetes", file=sys.stderr, flush=True)
         sys.exit(finalize_controller_marker(1))
@@ -461,6 +467,12 @@ if __name__ == "__main__":
             sys.exit(1)
 
     engine.load_scenario()
+    if args.command == "run" and args.pod_resources is not None:
+        try:
+            engine.configure_pod_resources(args.pod_resources)
+        except ValueError as error:
+            print(f"Invalid --pod-resources: {error}", file=sys.stderr, flush=True)
+            sys.exit(finalize_controller_marker(1))
 
     match args.command:
         case "build":

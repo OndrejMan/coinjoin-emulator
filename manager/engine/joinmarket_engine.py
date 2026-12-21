@@ -170,6 +170,9 @@ class JoinmarketEngine(EngineBase):
     def joinmarket_container_env(self, rpc_wallet_file):
         return {"JM_RPC_WALLET_FILE": rpc_wallet_file}
 
+    def pod_resource_roles(self) -> set[str]:
+        return {*self.infrastructure_names(), "joinmarket-obwatch", "joinmarket-client"}
+
     def engine_containers(self):
         yield self.irc_container()
         yield self.watcher_container()

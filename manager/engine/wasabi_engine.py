@@ -202,6 +202,10 @@ class WasabiEngine(EngineBase):
             names.append("wasabi-coordinator")
         return [*names, "wasabi-client-distributor"]
 
+    def pod_resource_roles(self) -> set[str]:
+        clients = {client_resource_role(w.version or self.scenario.default_version) for w in self.scenario.wallets}
+        return set(self.infrastructure_names()) | clients
+
     def prepare_client_images(self):
         for version in self.versions:
             name = f"wasabi-client:{version}"
