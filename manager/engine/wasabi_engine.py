@@ -404,7 +404,7 @@ class WasabiEngine(EngineBase):
         print("- started distributor")
 
     def init_wasabi_client(self, version, ip, port, name, delay, stop):
-        return WasabiClient(version)(
+        client = WasabiClient(version)(
             host=ip,
             port=port,
             name=name,
@@ -413,6 +413,16 @@ class WasabiEngine(EngineBase):
             delay=delay,
             stop=stop,
         )
+        client.terminal_state = self._terminal_client_state
+        return client
+
+    def _terminal_client_state(self, name):
+        state = self.container_state_text(name)
+        if state in ("exited", "dead", "gone") or state.startswith(("pod phase Failed", "pod phase Succeeded")):
+            return state
+        if "container terminated:" in state:
+            return state
+        return None
 
     def client_container(self, idx: int, wallet: WalletConfig, service_env, *, report_ignored=True):
         def warn(message):
@@ -601,7 +611,10 @@ class WasabiEngine(EngineBase):
 
     def stop_coinjoin(self, client):
         sleep(random.random() / 10)
-        client.stop_coinjoin()
+        try:
+            client.stop_coinjoin()
+        except requests.exceptions.ConnectionError as error:
+            raise RuntimeError(self.client_gone_message(client, error)) from error
 
     def _run_limit_reached(self) -> bool:
         """Return whether the refreshed round or block count reached its scenario limit."""

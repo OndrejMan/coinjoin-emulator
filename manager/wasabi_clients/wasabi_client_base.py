@@ -1,10 +1,12 @@
 import json
 import random
+import sys
 from collections.abc import Callable
 from time import monotonic, sleep, time
 from typing import TypedDict
 
 import requests
+from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from manager.exceptions import RpcError
 from manager.wasabi_versions import version_below
@@ -12,6 +14,7 @@ from manager.wasabi_versions import version_below
 WALLET_NAME = "wallet"
 
 RETRY_BACKOFF_SECONDS = 1
+COINJOIN_RETRY_DELAYS = (1, 2, 4, 8)
 JSON_RPC_INTERNAL_ERROR = -32603
 POSTMIX_SETTLEMENT_TIMEOUT_SECONDS = 300
 
@@ -39,6 +42,19 @@ def _is_transient(error) -> bool:
     )
 
 
+def _connect_failed(error: Exception) -> bool:
+    """Only retry a wallet command when the connection was never established."""
+    if isinstance(error, requests.exceptions.ConnectTimeout):
+        return True
+    if not isinstance(error, requests.exceptions.ConnectionError) or not error.args:
+        return False
+    # requests wraps urllib3's connection refusal in ConnectionError(MaxRetryError(...)).
+    reason = error.args[0]
+    if isinstance(reason, MaxRetryError):
+        reason = reason.reason
+    return isinstance(reason, (NewConnectionError, ConnectionRefusedError))
+
+
 class WasabiClientBase:
     # HTTP basic credentials of the client's JSON-RPC server; None sends none.
     rpc_auth: tuple[str, str] | None = None
@@ -60,6 +76,7 @@ class WasabiClientBase:
         self.version = version
         self.delay = delay
         self.stop = stop
+        self.terminal_state: Callable[[str], str | None] | None = None
 
     def _rpc(self, request, wallet=True, timeout=5, repeat=1, wallet_name=None):
         request["jsonrpc"] = "2.0"
@@ -356,18 +373,40 @@ class WasabiClientBase:
             raise RuntimeError(f"{self.name} has {total} sats of mixed coins, {value or 'any'} sats requested")
         return selected, total
 
+    def _coinjoin_rpc(self, request, timeout):
+        # A lost response can mean the command already took effect. Keep the
+        # broader retry policy for wallet queries out of this path.
+        attempts = len(COINJOIN_RETRY_DELAYS) + 1
+        attempt = 1
+        while True:
+            try:
+                return self._rpc(request, timeout=timeout)
+            except (requests.exceptions.RequestException, RpcError) as error:
+                label = f"{self.name} {request['method']} (attempt {attempt} of {attempts})"
+                if not _connect_failed(error) or attempt == attempts:
+                    print(f"{label} failed: {error}", file=sys.stderr)
+                    raise
+                stopped = self.terminal_state(self.name) if self.terminal_state else None
+                if stopped:
+                    print(f"{label} failed: {error} (container state: {stopped})", file=sys.stderr)
+                    raise
+                delay = COINJOIN_RETRY_DELAYS[attempt - 1]
+                print(f"{label} failed: {error}, retrying in {delay}s", file=sys.stderr)
+                sleep(delay)
+                attempt += 1
+
     def start_coinjoin(self):
         request = {
             "method": "startcoinjoin",
             "params": ["", "True", "True"],
         }
-        return self._rpc(request, timeout=None)
+        return self._coinjoin_rpc(request, timeout=(5, None))
 
     def stop_coinjoin(self):
         request = {
             "method": "stopcoinjoin",
         }
-        return self._rpc(request, "wallet")
+        return self._coinjoin_rpc(request, timeout=5)
 
     def list_coins(self):
         request = {
