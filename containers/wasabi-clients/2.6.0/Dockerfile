@@ -31,6 +31,9 @@ RUN patch --binary -p1 < filter_match.patch
 COPY wallet_write_lock.patch /home/wasabi/wasabi-src/wallet_write_lock.patch
 RUN patch --binary -p1 < wallet_write_lock.patch
 
+COPY anon_score_target.patch /home/wasabi/wasabi-src/anon_score_target.patch
+RUN patch --binary -p1 < anon_score_target.patch
+
 WORKDIR /home/wasabi/wasabi-src/WalletWasabi.Daemon
 # NuGet Audit flags NU1903 for a transitive dependency pinned by this release and
 # warnings are errors here, so an unchanged rebuild fails. run.sh calls `dotnet

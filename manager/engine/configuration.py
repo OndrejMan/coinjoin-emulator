@@ -125,6 +125,25 @@ class ScenarioConfig:
     extra_fields: dict[str, Any] = dataclass_field(default_factory=dict)
     distributor_fee_rate: int | None = None  # sat/vB for initial and delayed funding
 
+    def __post_init__(self) -> None:
+        for wallet in self.wallets:
+            self.wallet_target(wallet)
+
+    def wallet_target(self, wallet: WalletConfig) -> int | None:
+        """Resolve the target to set and verify when creating a Wasabi 2.6.0 wallet."""
+        if (wallet.version or self.default_version) != "2.6.0":
+            return None
+        target = wallet.wasabi.anon_score_target if wallet.wasabi else None
+        if target is None:
+            target = self.default_anon_score_target
+        if target is None:
+            return None
+        if isinstance(target, str) and target.isascii() and target.isdecimal():
+            target = int(target)
+        if isinstance(target, bool) or not isinstance(target, int) or target < 2:
+            raise ValueError("Wasabi 2.6.0 anon_score_target must be an integer of at least 2")
+        return target
+
     @classmethod
     def from_json_config(cls, filepath: str | Path) -> "ScenarioConfig":
         """Load scenario configuration from JSON file."""

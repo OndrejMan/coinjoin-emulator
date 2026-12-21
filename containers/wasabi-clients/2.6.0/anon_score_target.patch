@@ -1,0 +1,13 @@
+--- a/WalletWasabi.Daemon/Rpc/WasabiJsonRpcService.cs
++++ b/WalletWasabi.Daemon/Rpc/WasabiJsonRpcService.cs
+@@ -97,4 +97,10 @@
+ 		walletGenerator.TipHeight = Global.BitcoinStore.SmartHeaderChain.TipHeight;
+ 		var (keyManager, mnemonic) = walletGenerator.GenerateWallet(walletName, password, mnemonic: null);
++		if (Global.Network == Network.RegTest &&
++			int.TryParse(Environment.GetEnvironmentVariable("WASABI_ANON_SCORE_TARGET"), out var target))
++		{
++			keyManager.AnonScoreTarget = target;
++			WalletWasabi.Logging.Logger.LogInfo($"Creating wallet with changed score target: {target}");
++		}
+ 		Global.WalletManager.AddWallet(keyManager);
+ 		return mnemonic.ToString();

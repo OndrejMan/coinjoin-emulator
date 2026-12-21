@@ -136,7 +136,7 @@ class WasabiEngine(EngineBase):
             blocks=0,  # the number of mined blocks after which the simulation stops (0 for no limit)
             default_version="2.6.0",
             wallets=[
-                WalletConfig(funds=[200000, 50000], wasabi=WasabiConfig(anon_score_target=7)),
+                WalletConfig(funds=[200000, 50000]),
                 WalletConfig(funds=[3000000], wasabi=WasabiConfig(redcoin_isolation=True)),
                 WalletConfig(funds=[1000000, 500000], delay_rounds=3),
                 WalletConfig(funds=[3000000, 15000]),
@@ -461,16 +461,19 @@ class WasabiEngine(EngineBase):
                 f"Redcoin isolation is ignored for wallet {idx} as it is curently supported only for version 2.0.3 and newer"
             )
 
-        # Only the patched 2.0.3-2.0.5 clients read these variables; 2.6.0 and later
-        # run Wasabi unmodified, so their wallets keep the default privacy profile.
-        if (anon_score_target is not None or redcoin_isolation is not None) and version_at_least(version, "2.6.0"):
-            anon_score_target = None
+        if version_at_least(version, "2.6.0"):
+            if version == "2.6.0":
+                anon_score_target = self.scenario.wallet_target(wallet)
+                if redcoin_isolation is not None:
+                    warn(f"WARNING: redcoin isolation setting ignored for wallet {idx}: {version} keeps it on")
+            elif anon_score_target is not None or redcoin_isolation is not None:
+                anon_score_target = None
+                warn(
+                    f"WARNING: Anon Score Target and redcoin isolation are ignored for wallet {idx}: the {version} client "
+                    "keeps Wasabi's default profile (anon score target 10, red coin isolation on, so at most one "
+                    "fresh coin per round)"
+                )
             redcoin_isolation = None
-            warn(
-                f"WARNING: Anon Score Target and redcoin isolation are ignored for wallet {idx}: the {version} client "
-                "keeps Wasabi's default profile (anon score target 10, red coin isolation on, so at most one "
-                "fresh coin per round)"
-            )
 
         name = f"wasabi-client-{idx:03}"
         optional_env = {
@@ -526,6 +529,12 @@ class WasabiEngine(EngineBase):
         if not client.wait_wallet(timeout=120):
             print(f"- could not start {name} (application timeout {time() - start} seconds)")
             return None
+        target = self.scenario.wallet_target(wallet)
+        if target is not None:
+            actual = client.get_wallet_info(timeout=5).get("anonScoreTarget")
+            if actual != target:
+                raise RuntimeError(f"{name}: requested anonScoreTarget={target}, getwalletinfo returned {actual!r}")
+            print(f"- {name} verified anonScoreTarget={actual} via getwalletinfo")
         print(f"- started {client.name} (wait took {time() - start} seconds)")
         return client
 

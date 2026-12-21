@@ -3,6 +3,8 @@
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
+import pytest
+
 from manager.engine.configuration import ScenarioConfig, WalletConfig, WasabiConfig
 from manager.engine.wasabi_engine import WasabiEngine, successful_broadcast_txids
 from manager.wasabi_backend_factory import BackendArchitecture
@@ -70,7 +72,9 @@ def test_the_run_stops_clients_before_settlement_after_the_round_limit() -> None
     assert lifecycle.method_calls == [call.stop(client), call.mine(3)]
 
 
-def client_env(version: str, wasabi: WasabiConfig) -> dict[str, str]:
+def client_env(
+    version: str, wasabi: WasabiConfig, *, default_target: int | None = None, reported: int | None = None
+) -> dict[str, str]:
     engine = split_engine()
     engine.args = SimpleNamespace(
         image_prefix="",
@@ -83,10 +87,11 @@ def client_env(version: str, wasabi: WasabiConfig) -> dict[str, str]:
     engine.node = SimpleNamespace(internal_ip="btc-node")
     engine.backend = SimpleNamespace(internal_ip="wasabi-backend")
     engine.coordinator = SimpleNamespace(internal_ip="wasabi-coordinator")
-    engine.scenario = ScenarioConfig("test", 10, 0, version, [])
+    engine.scenario = ScenarioConfig("test", 10, 0, version, [], default_anon_score_target=default_target)
     engine.driver.run.return_value = ("client-ip", {37128: 37132}, None)
     client = Mock(name="wasabi-client-000")
     client.wait_wallet.return_value = True
+    client.get_wallet_info.return_value = {} if reported is None else {"anonScoreTarget": reported}
     engine.init_wasabi_client = Mock(return_value=client)  # type: ignore[method-assign]
 
     with patch("manager.engine.wasabi_engine.sleep"):
@@ -95,8 +100,36 @@ def client_env(version: str, wasabi: WasabiConfig) -> dict[str, str]:
     return engine.driver.run.call_args.kwargs["env"]
 
 
-def test_unpatched_2_6_client_gets_no_privacy_settings(capsys) -> None:
-    env = client_env("2.6.0", WasabiConfig(anon_score_target=50, redcoin_isolation=False))
+@pytest.mark.parametrize("target", [2, 5, 10, 35, 100, 301, 1_000_000])
+def test_configured_2_6_target_is_passed_and_verified(target, capsys):
+    env = client_env("2.6.0", WasabiConfig(anon_score_target=target), reported=target)
+    assert env["WASABI_ANON_SCORE_TARGET"] == str(target)
+    assert "WASABI_REDCOIN_ISOLATION" not in env
+    assert f"verified anonScoreTarget={target}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("reported", [None, 10])
+def test_wrong_or_missing_target_stops_startup(reported):
+    with pytest.raises(RuntimeError, match="requested anonScoreTarget=35"):
+        client_env("2.6.0", WasabiConfig(anon_score_target=35), reported=reported)
+
+
+def test_2_6_target_defaults_even_with_wallet_settings(capsys) -> None:
+    env = client_env("2.6.0", WasabiConfig(redcoin_isolation=False), default_target=7, reported=7)
+    assert env["WASABI_ANON_SCORE_TARGET"] == "7"
+    assert "WASABI_REDCOIN_ISOLATION" not in env
+    assert "verified anonScoreTarget=7" in capsys.readouterr().out
+
+
+def test_2_6_without_target_keeps_the_native_profile(capsys) -> None:
+    env = client_env("2.6.0", WasabiConfig(redcoin_isolation=False))
+    assert "WASABI_ANON_SCORE_TARGET" not in env
+    assert "WASABI_REDCOIN_ISOLATION" not in env
+    assert "redcoin isolation setting ignored" in capsys.readouterr().out
+
+
+def test_latest_client_gets_no_privacy_settings(capsys) -> None:
+    env = client_env("latest", WasabiConfig(anon_score_target=50, redcoin_isolation=False))
 
     assert "WASABI_ANON_SCORE_TARGET" not in env
     assert "WASABI_REDCOIN_ISOLATION" not in env

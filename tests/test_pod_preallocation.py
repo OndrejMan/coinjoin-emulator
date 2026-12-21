@@ -260,6 +260,7 @@ def test_planning_does_not_repeat_wasabi_privacy_warnings(cluster, version, caps
     engine.backend = SimpleNamespace(internal_ip=cluster.service_address("wasabi-backend"))
     engine.coordinator = SimpleNamespace(internal_ip=cluster.service_address("wasabi-coordinator"))
     engine.init_wasabi_client = Mock()
+    engine.init_wasabi_client.return_value.get_wallet_info.return_value = {"anonScoreTarget": 7}
     with patch("manager.engine.wasabi_engine.sleep"):
         assert engine.start_client(0, engine.scenario.wallets[0]) is not None
     output = capsys.readouterr().out

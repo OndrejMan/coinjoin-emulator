@@ -284,3 +284,30 @@ def test_invalid_joinmarket_postmix_spends_are_rejected(tmp_path: Path, spend: d
     wallet = {"funds": [1000], "joinmarket": {"role": "taker", "postmix_spends": [spend]}}
     with pytest.raises(ValueError, match=message):
         load_scenario(tmp_path, base_scenario(wallet))
+
+
+def test_2_6_wallet_target_precedence_and_round_trip(tmp_path: Path) -> None:
+    data = base_scenario({"funds": [100000], "wasabi": {"anon_score_target": "35"}})
+    data.update(default_version="2.6.0", default_anon_score_target=1_000_000)
+    data["wallets"].extend([
+        {"funds": [100000], "wasabi": {"redcoin_isolation": True, "anon_score_target": None}},
+        {"funds": [100000]},
+        {"funds": [100000], "version": "2.0.5", "wasabi": {"anon_score_target": 1_000_000}},
+    ])
+    scenario = load_scenario(tmp_path, data)
+    reloaded = load_scenario(tmp_path, scenario.to_dict())
+    assert [reloaded.wallet_target(w) for w in reloaded.wallets] == [35, 1_000_000, 1_000_000, None]
+
+
+@pytest.mark.parametrize("target", [-1, 0, 1, 2.5, True, "bad"])
+@pytest.mark.parametrize("use_default", [False, True])
+def test_invalid_2_6_target_fails_before_client_startup(tmp_path: Path, target: object, use_default: bool) -> None:
+    wallet = {"funds": [100000], "version": "2.6.0"}
+    data = base_scenario(wallet)
+    data["default_version"] = "2.0.5"
+    if use_default:
+        data["default_anon_score_target"] = target
+    else:
+        wallet["wasabi"] = {"anon_score_target": target}
+    with pytest.raises(ValueError, match="at least 2"):
+        load_scenario(tmp_path, data)
