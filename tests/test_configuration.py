@@ -286,9 +286,10 @@ def test_invalid_joinmarket_postmix_spends_are_rejected(tmp_path: Path, spend: d
         load_scenario(tmp_path, base_scenario(wallet))
 
 
-def test_2_6_wallet_target_precedence_and_round_trip(tmp_path: Path) -> None:
+@pytest.mark.parametrize("version", ["2.6.0", "latest"])
+def test_wallet_target_precedence_and_round_trip(tmp_path: Path, version: str) -> None:
     data = base_scenario({"funds": [100000], "wasabi": {"anon_score_target": "35"}})
-    data.update(default_version="2.6.0", default_anon_score_target=1_000_000)
+    data.update(default_version=version, default_anon_score_target=1_000_000)
     data["wallets"].extend([
         {"funds": [100000], "wasabi": {"redcoin_isolation": True, "anon_score_target": None}},
         {"funds": [100000]},
@@ -301,8 +302,11 @@ def test_2_6_wallet_target_precedence_and_round_trip(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("target", [-1, 0, 1, 2.5, True, "bad"])
 @pytest.mark.parametrize("use_default", [False, True])
-def test_invalid_2_6_target_fails_before_client_startup(tmp_path: Path, target: object, use_default: bool) -> None:
-    wallet = {"funds": [100000], "version": "2.6.0"}
+@pytest.mark.parametrize("version", ["2.6.0", "latest"])
+def test_invalid_target_fails_before_client_startup(
+    tmp_path: Path, target: object, use_default: bool, version: str
+) -> None:
+    wallet = {"funds": [100000], "version": version}
     data = base_scenario(wallet)
     data["default_version"] = "2.0.5"
     if use_default:

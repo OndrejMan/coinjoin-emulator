@@ -462,17 +462,9 @@ class WasabiEngine(EngineBase):
             )
 
         if version_at_least(version, "2.6.0"):
-            if version == "2.6.0":
-                anon_score_target = self.scenario.wallet_target(wallet)
-                if redcoin_isolation is not None:
-                    warn(f"WARNING: redcoin isolation setting ignored for wallet {idx}: {version} keeps it on")
-            elif anon_score_target is not None or redcoin_isolation is not None:
-                anon_score_target = None
-                warn(
-                    f"WARNING: Anon Score Target and redcoin isolation are ignored for wallet {idx}: the {version} client "
-                    "keeps Wasabi's default profile (anon score target 10, red coin isolation on, so at most one "
-                    "fresh coin per round)"
-                )
+            anon_score_target = self.scenario.wallet_target(wallet)
+            if redcoin_isolation is not None:
+                warn(f"WARNING: redcoin isolation setting ignored for wallet {idx}: {version} keeps it on")
             redcoin_isolation = None
 
         name = f"wasabi-client-{idx:03}"

@@ -76,6 +76,8 @@ def client_env(
     version: str, wasabi: WasabiConfig, *, default_target: int | None = None, reported: int | None = None
 ) -> dict[str, str]:
     engine = split_engine()
+    if version == "latest":
+        engine.backend_architecture = BackendArchitecture.COORDINATOR_ONLY
     engine.args = SimpleNamespace(
         image_prefix="",
         btc_node_ip="",
@@ -100,40 +102,36 @@ def client_env(
     return engine.driver.run.call_args.kwargs["env"]
 
 
+@pytest.mark.parametrize("version", ["2.6.0", "latest"])
 @pytest.mark.parametrize("target", [2, 5, 10, 35, 100, 301, 1_000_000])
-def test_configured_2_6_target_is_passed_and_verified(target, capsys):
-    env = client_env("2.6.0", WasabiConfig(anon_score_target=target), reported=target)
+def test_configured_target_is_passed_and_verified(version, target, capsys):
+    env = client_env(version, WasabiConfig(anon_score_target=target), reported=target)
     assert env["WASABI_ANON_SCORE_TARGET"] == str(target)
     assert "WASABI_REDCOIN_ISOLATION" not in env
     assert f"verified anonScoreTarget={target}" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("version", ["2.6.0", "latest"])
 @pytest.mark.parametrize("reported", [None, 10])
-def test_wrong_or_missing_target_stops_startup(reported):
+def test_wrong_or_missing_target_stops_startup(version, reported):
     with pytest.raises(RuntimeError, match="requested anonScoreTarget=35"):
-        client_env("2.6.0", WasabiConfig(anon_score_target=35), reported=reported)
+        client_env(version, WasabiConfig(anon_score_target=35), reported=reported)
 
 
-def test_2_6_target_defaults_even_with_wallet_settings(capsys) -> None:
-    env = client_env("2.6.0", WasabiConfig(redcoin_isolation=False), default_target=7, reported=7)
+@pytest.mark.parametrize("version", ["2.6.0", "latest"])
+def test_target_defaults_even_with_wallet_settings(version, capsys) -> None:
+    env = client_env(version, WasabiConfig(redcoin_isolation=False), default_target=7, reported=7)
     assert env["WASABI_ANON_SCORE_TARGET"] == "7"
     assert "WASABI_REDCOIN_ISOLATION" not in env
     assert "verified anonScoreTarget=7" in capsys.readouterr().out
 
 
-def test_2_6_without_target_keeps_the_native_profile(capsys) -> None:
-    env = client_env("2.6.0", WasabiConfig(redcoin_isolation=False))
+@pytest.mark.parametrize("version", ["2.6.0", "latest"])
+def test_without_target_keeps_the_native_profile(version, capsys) -> None:
+    env = client_env(version, WasabiConfig(redcoin_isolation=False))
     assert "WASABI_ANON_SCORE_TARGET" not in env
     assert "WASABI_REDCOIN_ISOLATION" not in env
     assert "redcoin isolation setting ignored" in capsys.readouterr().out
-
-
-def test_latest_client_gets_no_privacy_settings(capsys) -> None:
-    env = client_env("latest", WasabiConfig(anon_score_target=50, redcoin_isolation=False))
-
-    assert "WASABI_ANON_SCORE_TARGET" not in env
-    assert "WASABI_REDCOIN_ISOLATION" not in env
-    assert "WARNING: Anon Score Target and redcoin isolation are ignored for wallet 0" in capsys.readouterr().out
 
 
 def test_disabled_redcoin_isolation_reaches_the_patched_client() -> None:
