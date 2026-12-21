@@ -5,6 +5,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from manager.wasabi_versions import version_below
+
 
 class JoinMarketRole(Enum):
     """JoinMarket participant roles."""
@@ -23,6 +25,16 @@ class FundConfig:
 def _is_integer(value: Any) -> bool:
     """JSON integers only; ``bool`` is an ``int`` subclass and must not pass."""
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _validate_fee_rate(rate: object, version: str, field: str) -> None:
+    if rate is None:
+        return
+    # Wasabi's send RPC accepts whole sat/vB up to AbsurdlyHighFeeRate.
+    if not isinstance(rate, int) or isinstance(rate, bool) or not 1 <= rate <= 10_000:
+        raise ValueError(f"{field} must be an integer from 1 to 10000 sat/vB")
+    if version == "joinmarket" or version_below(version, "2.6.0"):
+        raise ValueError(f"{field} requires Wasabi 2.6.0 or later (got {version})")
 
 
 COIN_SELECTIONS = ("anon_score", "amount")
@@ -55,6 +67,7 @@ class WasabiConfig:
     anon_score_target: int | str | None = None  # requires version >= 2.0.3
     redcoin_isolation: bool | None = None  # requires version >= 2.0.3
     postmix_spends: list[PostmixSpendConfig] | None = None
+    postmix_fee_rate: int | None = None  # sat/vB for this wallet's withdrawals
 
 
 @dataclass
@@ -110,6 +123,7 @@ class ScenarioConfig:
     default_redcoin_isolation: bool | None = None
     backend: dict[str, Any] | None = None
     extra_fields: dict[str, Any] = dataclass_field(default_factory=dict)
+    distributor_fee_rate: int | None = None  # sat/vB for initial and delayed funding
 
     @classmethod
     def from_json_config(cls, filepath: str | Path) -> "ScenarioConfig":
@@ -125,21 +139,30 @@ class ScenarioConfig:
         if category is not None and (not isinstance(category, str) or not category.strip()):
             raise ValueError("scenario category must be a non-empty string")
         
-        # Parse wallets with engine-specific configurations
+        default_version = data["default_version"]
+        _validate_fee_rate(
+            data.get("distributor_fee_rate"), data.get("distributor_version") or default_version, "distributor_fee_rate"
+        )
         wallets = []
-        for wallet_data in data.get("wallets", []):
+        for index, wallet_data in enumerate(data.get("wallets", [])):
             wallet = cls._parse_wallet(wallet_data)
+            if wallet.wasabi:
+                _validate_fee_rate(
+                    wallet.wasabi.postmix_fee_rate, wallet.version or default_version,
+                    f"wallets[{index}].wasabi.postmix_fee_rate",
+                )
             wallets.append(wallet)
         
         return cls(
             name=data["name"],
             rounds=data["rounds"],
             blocks=data["blocks"],
-            default_version=data["default_version"],
+            default_version=default_version,
             wallets=wallets,
             description=description,
             category=category,
             distributor_version=data.get("distributor_version"),
+            distributor_fee_rate=data.get("distributor_fee_rate"),
             default_anon_score_target=data.get("default_anon_score_target"),
             default_redcoin_isolation=data.get("default_redcoin_isolation"),
             backend=data.get("backend"),
@@ -150,6 +173,8 @@ class ScenarioConfig:
         """Validate the constraints that depend on the selected CoinJoin engine."""
         if engine != "joinmarket":
             return
+        if self.distributor_fee_rate is not None:
+            raise ValueError("JoinMarket cannot set distributor_fee_rate")
         wasabi_wallets = [str(index) for index, wallet in enumerate(self.wallets) if wallet.wasabi is not None]
         if wasabi_wallets:
             raise ValueError(
@@ -194,7 +219,7 @@ class ScenarioConfig:
             else:
                 funds.append(fund)  # fallback
         
-        legacy_wasabi_fields = {"anon_score_target", "redcoin_isolation"}
+        legacy_wasabi_fields = {"anon_score_target", "redcoin_isolation", "postmix_fee_rate"}
         if legacy_wasabi_fields.intersection(wallet_data):
             raise ValueError("flat Wasabi wallet settings are unsupported; use the wasabi object")
 
@@ -203,6 +228,7 @@ class ScenarioConfig:
         wasabi_fields = {
             "anon_score_target": nested_wasabi.get("anon_score_target"),
             "redcoin_isolation": nested_wasabi.get("redcoin_isolation"),
+            "postmix_fee_rate": nested_wasabi.get("postmix_fee_rate"),
             "postmix_spends": None if postmix_spends is None else cls._parse_postmix_spends(postmix_spends, "Wasabi"),
         }
         wasabi_config = None
@@ -311,7 +337,11 @@ class ScenarioConfig:
         """Convert the scenario configuration to a dictionary for JSON serialization."""
         def unwrap(items: list[tuple[str, Any]]) -> dict[str, Any]:
             # Enums are not JSON serializable; store the value the scenario file uses.
-            return {key: value.value if isinstance(value, Enum) else value for key, value in items}
+            return {
+                key: value.value if isinstance(value, Enum) else value
+                for key, value in items
+                if value is not None or key not in ("distributor_fee_rate", "postmix_fee_rate")
+            }
 
         stored = asdict(self, dict_factory=unwrap)
         extra = stored.pop("extra_fields")

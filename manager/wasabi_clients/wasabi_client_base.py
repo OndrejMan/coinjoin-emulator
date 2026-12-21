@@ -76,6 +76,7 @@ class WasabiClientBase:
         self.version = version
         self.delay = delay
         self.stop = stop
+        self.send_fee_rate: int | None = None  # sat/vB for this client's send RPC only
         self.terminal_state: Callable[[str], str | None] | None = None
 
     def _rpc(self, request, wallet=True, timeout=5, repeat=1, wallet_name=None):
@@ -175,8 +176,13 @@ class WasabiClientBase:
         }
         return self._rpc(request)
 
-    def _fee_params(self):
-        """Fee arguments of a ``send`` call: the node's estimate for two blocks."""
+    def _fee_params(self) -> dict[str, int]:
+        if self.send_fee_rate is not None:
+            return {"feeRate": self.send_fee_rate}
+        return self._estimated_fee_params()
+
+    def _estimated_fee_params(self) -> dict[str, int]:
+        """Ask the wallet to estimate the fee for two blocks."""
         return {"feeTarget": 2}
 
     def send(self, invoices):
