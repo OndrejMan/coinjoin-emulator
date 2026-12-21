@@ -510,6 +510,7 @@ dependencies = [
     { name = "requests" },
     { name = "tzdata" },
     { name = "urllib3" },
+    { name = "websocket-client" },
 ]
 
 [package.dev-dependencies]
@@ -536,6 +537,7 @@ requires-dist = [
     { name = "requests", specifier = "==2.31" },
     { name = "tzdata" },
     { name = "urllib3", specifier = "<2" },
+    { name = "websocket-client" },
 ]
 
 [package.metadata.requires-dev]

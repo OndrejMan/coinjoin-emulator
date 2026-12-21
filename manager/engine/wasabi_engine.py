@@ -76,6 +76,25 @@ def successful_broadcast_txids(log_texts: Iterable[str]) -> set[str]:
     return {match.group(1).lower() for log_text in log_texts for match in SUCCESSFUL_BROADCAST_RE.finditer(log_text)}
 
 
+class RoundLog:
+    """Keep only the broadcast IDs and an unfinished line between samples."""
+
+    def __init__(self, source):
+        self.source = source
+        self.ids: set[str] = set()
+        self.partial = b""
+
+    def count(self) -> int:
+        reset, data = self.source.read()
+        if reset:
+            self.partial = b""
+        if data:
+            chunk = self.partial + data
+            self.ids.update(successful_broadcast_txids([chunk.decode("utf-8", errors="replace")]))
+            self.partial = chunk.rsplit(b"\n", 1)[-1]
+        return len(self.ids)
+
+
 def upstream_builds(data_path: str) -> dict[str, list[str]]:
     """Group the stored containers by the WalletWasabi build their image recorded.
 
@@ -99,6 +118,7 @@ class WasabiEngine(EngineBase):
     round_stall_timeout: int = DEFAULT_ROUND_STALL_TIMEOUT
     # Set when the run stops before its scenario limit; stored with the run's data.
     early_end: dict[str, object] | None = None
+    _round_log: RoundLog | None = None
 
     def __init__(self, args, driver):
         self.coordinator: WasabiCoordinatorProtocol | None = None
@@ -610,6 +630,11 @@ class WasabiEngine(EngineBase):
                 stream.write("\n")
             print("- stored early end record")
 
+    def shutdown_engine(self):
+        if self._round_log is not None:
+            self._round_log.source.close()
+            self._round_log = None
+
     def _round_stall_timeout(self) -> int:
         """Seconds without a new coinjoin after which the run ends early; 0 leaves the guard off.
 
@@ -723,6 +748,11 @@ class WasabiEngine(EngineBase):
 
     def _get_current_round(self) -> int:
         if self.runs_coordinator():
+            follow = getattr(self.driver, "follow_file", None)
+            if follow is not None:
+                if self._round_log is None:
+                    self._round_log = RoundLog(follow("wasabi-coordinator", WASABI_COORDINATOR_LOG_PATH))
+                return self._round_log.count()
             return len(
                 successful_broadcast_txids([self.driver.peek("wasabi-coordinator", WASABI_COORDINATOR_LOG_PATH)])
             )

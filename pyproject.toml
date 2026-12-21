@@ -17,6 +17,7 @@ dependencies = [
     "requests==2.31",
     "tzdata",
     "urllib3<2",
+    "websocket-client",
 ]
 
 [project.scripts]

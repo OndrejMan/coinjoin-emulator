@@ -12,6 +12,7 @@ def split_engine() -> WasabiEngine:
     engine = object.__new__(WasabiEngine)
     engine.backend_architecture = BackendArchitecture.SPLIT
     engine.driver = Mock()
+    engine.driver.follow_file = None
     return engine
 
 
