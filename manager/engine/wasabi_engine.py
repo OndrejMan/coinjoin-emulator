@@ -17,7 +17,8 @@ from manager.driver import ContainerSpec
 from manager.engine.base.manifest import ProducerLabelEvidence
 from manager.engine.configuration import ScenarioConfig, WalletConfig, WasabiConfig
 from manager.engine.engine_base import EngineBase
-from manager.engine.postmix_spends import PostmixSpendSchedule
+from manager.engine.postmix_spends import PostmixSpendSchedule, PostmixTarget
+from manager.engine.wasabi_postmix import WasabiPostmix
 from manager.exceptions import PodReservationError
 from manager.resources import ContainerResources
 from manager.wasabi_backend_factory import (
@@ -636,13 +637,24 @@ class WasabiEngine(EngineBase):
 
     def prepare_wallet_schedules(self, wallets: list[WalletConfig]):
         self.postmix_spends = PostmixSpendSchedule(self.clients, wallets, "wasabi")
+        for index, wallet in enumerate(wallets):
+            cfg = wallet.wasabi
+            if cfg and cfg.postmix_max_wait_rounds is not None:
+                score = self.scenario.wallet_target(wallet)
+                if not isinstance(score, int):
+                    raise ValueError("Missing postmix anonymity target")
+                self.postmix_spends.targets[index] = PostmixTarget(
+                    score, wallet.delay_rounds or 0, cfg.postmix_max_wait_rounds,
+                    100 if cfg.postmix_target_percent is None else cfg.postmix_target_percent,
+                )
 
     def update_postmix_spends(self):
         if self.postmix_spends is None:
             return
         if self.node is None:
             raise RuntimeError("Bitcoin node is not initialized")
-        self.postmix_spends.update(self.node, self.current_block, self.current_round)
+        postmix = WasabiPostmix(self.postmix_spends, self.node, self.scenario, self.current_block, self.current_round)
+        postmix.update(self.clients, at_limit=self._run_limit_reached())
 
     def store_engine_data(self, data_path: str):
         if self.postmix_spends is not None:
@@ -711,8 +723,9 @@ class WasabiEngine(EngineBase):
             return True
 
         start, stop = [], []
-        for client in self.clients:
-            if start_condition(client):
+        for index, client in enumerate(self.clients):
+            target = self.postmix_spends.targets.get(index) if self.postmix_spends else None
+            if start_condition(client) and (target is None or target.status == "waiting"):
                 start.append(client)
             else:
                 stop.append(client)

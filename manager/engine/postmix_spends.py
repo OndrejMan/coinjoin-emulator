@@ -5,13 +5,69 @@ import os
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
+from fractions import Fraction
 from typing import Protocol
 
 from manager.engine.configuration import PostmixSpendConfig, WalletConfig
+from manager.wasabi_clients.wasabi_client_base import WasabiCoin
 
 POSTMIX_SPENDS_FILE = "postmix_spends.json"
 POSTMIX_SPENDS_SCHEMA_VERSION = "1.0"
 POSTMIX_RETRY_SECONDS = 30
+
+
+@dataclass
+class PostmixTarget:
+    """Evidence for a withdrawal schedule whose delays start at the verified wallet target."""
+
+    score: int
+    start_round: int
+    max_wait_rounds: int
+    target_percent: float = 100
+    status: str = "waiting"
+    stop_requested_round: int | None = None
+    first_eligible_round: int | None = None
+    block: int | None = None
+    round: int | None = None
+    eligible_sats: int = 0
+    total_sats: int = 0
+    achieved_percent: float | None = None
+    coins: list[WasabiCoin] = field(default_factory=list)
+    error: str | None = None
+
+    @property
+    def deadline(self) -> int:
+        return self.start_round + self.max_wait_rounds
+
+    def _share(self, coins: list[WasabiCoin]) -> tuple[int, int, bool]:
+        total = sum(c["amount"] for c in coins)
+        eligible = sum(c["amount"] for c in coins if c["anonymityScore"] >= self.score)
+        required = Fraction(str(self.target_percent))
+        enough = bool(total) and 100 * eligible * required.denominator >= total * required.numerator
+        return total, eligible, enough
+
+    def qualifies(self, coins: list[WasabiCoin]) -> bool:
+        """Check the exact value share without recording a provisional wallet view."""
+        return self._share(coins)[2]
+
+    def measure(self, coins: list[WasabiCoin], block: int, current_round: int) -> bool:
+        """Publish the complete settled snapshot only after all fields have been read."""
+        snapshot = [
+            WasabiCoin(txid=c["txid"], index=c["index"], amount=c["amount"],
+                       anonymityScore=c["anonymityScore"], confirmed=c["confirmed"])
+            for c in coins
+        ]
+        total, eligible, enough = self._share(snapshot)
+        percent = 100 * eligible / total if total else None
+        self.block, self.round = block, current_round
+        self.coins, self.total_sats, self.eligible_sats = snapshot, total, eligible
+        self.achieved_percent = percent
+        return enough
+
+    def elapsed(self, block: int, current_round: int) -> tuple[int, int] | None:
+        if self.status != "ready" or self.block is None or self.round is None:
+            return None
+        return block - self.block, current_round - self.round
 
 
 class FundingNode(Protocol):
@@ -122,6 +178,7 @@ class PostmixSpendSchedule:
 
     def __init__(self, clients: Sequence[SpendingClient], wallets: list[WalletConfig], engine: str):
         self.clients = clients
+        self.targets: dict[int, PostmixTarget] = {}
         self.spends = [
             PostmixSpend.from_config(client.name, index, spend)
             for index, (client, wallet) in enumerate(zip(clients, wallets))
@@ -130,10 +187,20 @@ class PostmixSpendSchedule:
         if self.spends:
             print(f"- scheduled {len(self.spends)} postmix spends")
 
-    def update(self, node: FundingNode, current_block: int, current_round: int) -> None:
+    def update(self, node: FundingNode, current_block: int, current_round: int, *, at_limit: bool = False) -> None:
         """Send every due postmix spend; a failed one is retried after a pause."""
+        blocked: set[int] = set()
         for spend in self.spends:
-            if not spend.due(current_block, current_round):
+            target = self.targets.get(spend.wallet_index)
+            if target:
+                # Never let a later withdrawal overtake an earlier failed payment.
+                if at_limit or spend.wallet_index in blocked or spend.status == "sent":
+                    continue
+                blocked.add(spend.wallet_index)
+                elapsed = target.elapsed(current_block, current_round)
+                if elapsed is None or not spend.due(*elapsed):
+                    continue
+            elif not spend.due(current_block, current_round):
                 continue
             self._send(spend, node, current_block, current_round)
 
@@ -172,6 +239,8 @@ class PostmixSpendSchedule:
             "schema_version": POSTMIX_SPENDS_SCHEMA_VERSION,
             "spends": [spend.record() for spend in self.spends],
         }
+        if self.targets:
+            data["targets"] = {str(index): asdict(target) for index, target in self.targets.items()}
         with open(os.path.join(data_path, POSTMIX_SPENDS_FILE), "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
         print(f"- stored {len(self.spends)} postmix spends")
