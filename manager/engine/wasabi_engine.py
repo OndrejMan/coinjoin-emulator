@@ -120,13 +120,13 @@ class WasabiEngine(EngineBase):
     # Set when the run stops before its scenario limit; stored with the run's data.
     early_end: dict[str, object] | None = None
     _round_log: RoundLog | None = None
+    postmix_spends: PostmixSpendSchedule | None = None
 
     def __init__(self, args, driver):
         self.coordinator: WasabiCoordinatorProtocol | None = None
         self.backend: WasabiBackendProtocol | None = None
         self.backend_architecture: BackendArchitecture | None = None
         self.round_ids: set[str] = set()
-        self.postmix_spends: PostmixSpendSchedule | None = None
         self.round_stall_timeout = int(getattr(args, "round_stall_timeout", DEFAULT_ROUND_STALL_TIMEOUT))
         super().__init__(args, driver, WASABI_CLIENT_DATA_PATH)
 

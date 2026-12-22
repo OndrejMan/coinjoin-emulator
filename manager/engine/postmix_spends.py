@@ -133,8 +133,9 @@ class PostmixSpendSchedule:
     def update(self, node: FundingNode, current_block: int, current_round: int) -> None:
         """Send every due postmix spend; a failed one is retried after a pause."""
         for spend in self.spends:
-            if spend.due(current_block, current_round):
-                self._send(spend, node, current_block, current_round)
+            if not spend.due(current_block, current_round):
+                continue
+            self._send(spend, node, current_block, current_round)
 
     def _send(self, spend: PostmixSpend, node: FundingNode, current_block: int, current_round: int) -> None:
         """Attempt one spend and record its outcome."""
@@ -167,7 +168,10 @@ class PostmixSpendSchedule:
 
     def store(self, data_path: str) -> None:
         """Write the schedule with the outcome of each spend."""
-        records = [spend.record() for spend in self.spends]
+        data: dict[str, object] = {
+            "schema_version": POSTMIX_SPENDS_SCHEMA_VERSION,
+            "spends": [spend.record() for spend in self.spends],
+        }
         with open(os.path.join(data_path, POSTMIX_SPENDS_FILE), "w", encoding="utf-8") as f:
-            json.dump({"schema_version": POSTMIX_SPENDS_SCHEMA_VERSION, "spends": records}, f, indent=2)
-        print(f"- stored {len(records)} postmix spends")
+            json.dump(data, f, indent=2)
+        print(f"- stored {len(self.spends)} postmix spends")
