@@ -196,6 +196,12 @@ to the emulator. Regenerate the pipeline snapshot and the Lab's offline costs
 as described in the pipeline's `docs/architecture.md` under Emulation quota.
 The controller and uploader belong to the pipeline and share a separate pod.
 
+The pipeline passes `--pod-images` after `run` on Kubernetes. This JSON object
+maps logical names such as `btc-node` and `wasabi-client:2.6.0` to complete
+`name@sha256:<digest>` references. The manager uses the same references for
+pod reservations, startup and delayed clients. A missing GHCR entry in a supplied
+lock fails the run. Standalone runs without a lock keep using the image prefix.
+
 For one Kubernetes or OpenShift run, pass a JSON object after `run` with
 `--pod-resources '{"wasabi-client":{"cpu_request":0.1},"btc-node":{"memory_limit_mib":768}}'`.
 Use active role names from the export. Each setting applies to every pod of that

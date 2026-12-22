@@ -98,8 +98,14 @@ class EngineBase:
 
     def image_ref(self, name: str) -> str:
         """Resolve an exact infrastructure image override before the prefix default."""
-        override = self.image_override(name)
-        return override or f"{self.args.image_prefix}{name}"
+        reference = self.image_override(name) or f"{self.args.image_prefix}{name}"
+        locked = getattr(self.args, "pod_images", None)
+        if locked is not None:
+            if name in locked:
+                return locked[name]
+            if reference.lower().startswith("ghcr.io/"):
+                raise ValueError(f"--pod-images is missing {name}")
+        return reference
 
     def local_build_requested(self, name: str) -> bool:
         return name.split(":", 1)[0] in INFRASTRUCTURE_IMAGES and bool(

@@ -239,7 +239,7 @@ class WasabiEngine(EngineBase):
     def backend_container(self, node):
         return ContainerSpec(
             "wasabi-backend",
-            f"{self.args.image_prefix}wasabi-backend:{get_backend_version(self.architecture())}",
+            self.image_ref(f"wasabi-backend:{get_backend_version(self.architecture())}"),
             ports={37127: 37127},
             env={"WASABI_BIND": "http://0.0.0.0:37127", "ADDR_BTC_NODE": node},
             resources=self.container_resources("wasabi-backend"),
@@ -302,7 +302,7 @@ class WasabiEngine(EngineBase):
     def coordinator_container(self, node):
         return ContainerSpec(
             "wasabi-coordinator",
-            f"{self.args.image_prefix}wasabi-coordinator:{get_backend_version(self.architecture())}",
+            self.image_ref(f"wasabi-coordinator:{get_backend_version(self.architecture())}"),
             ports={37128: 37128},
             env={"ADDR_BTC_NODE": node, "WASABI_BIND": "http://0.0.0.0:37128"},
             resources=self.container_resources("wasabi-coordinator"),
@@ -387,7 +387,7 @@ class WasabiEngine(EngineBase):
         distributor_version = self.scenario.distributor_version or self.scenario.default_version
         return ContainerSpec(
             "wasabi-client-distributor",
-            f"{self.args.image_prefix}wasabi-client:{distributor_version}",
+            self.image_ref(f"wasabi-client:{distributor_version}"),
             env=env,
             ports={37128: 37131},
             resources=self.container_resources("wasabi-client-distributor"),
@@ -479,7 +479,7 @@ class WasabiEngine(EngineBase):
 
         return ContainerSpec(
             name,
-            f"{self.args.image_prefix}wasabi-client:{version}",
+            self.image_ref(f"wasabi-client:{version}"),
             env=client_env,
             ports={37128: 37132 + idx},
             resources=self.container_resources(client_resource_role(version)),
