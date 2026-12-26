@@ -42,13 +42,6 @@ dev = [
     "pylint",
     "pytest",
     "ruff>=0.15.17",
-    "types-docker",
-    "types-requests",
-]
-
-[tool.uv]
-override-dependencies = [
-    "urllib3<2",
 ]
 
 [tool.pytest.ini_options]
