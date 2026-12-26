@@ -39,10 +39,13 @@ manager = ["resources.json"]
 [dependency-groups]
 dev = [
     "deptry",
+    "docker-stubs==0.1.0",
     "mypy",
     "pylint",
     "pytest",
     "ruff>=0.15.17",
+    "types-requests==2.31.0.6",
+    "types-urllib3==1.26.25.14",
 ]
 
 [tool.pytest.ini_options]

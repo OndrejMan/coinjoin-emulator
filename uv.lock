@@ -480,6 +480,15 @@ wheels = [
 ]
 
 [[package]]
+name = "docker-stubs"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/e8/80/3137a1c5ebc9d1b2c4791e53a362f8bb6b678190b4530eedffcf0be296dc/docker_stubs-0.1.0.tar.gz", hash = "sha256:4444f75b2ae6bd06370b0c2afb5ac9351409180d388c443c601e0ba319eb6b5b", size = 18847, upload-time = "2024-04-18T16:55:14.756Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/cc/0a/bf8614dbb889b9084b1ad856c206498f178c26456bc2a3fdb7e37f134bc5/docker_stubs-0.1.0-py3-none-any.whl", hash = "sha256:2a871c8b504cd6bc9aeaa40126c25195ff7c51d5fb8b0d2877a7c7957e6518c4", size = 37537, upload-time = "2024-04-18T16:55:12.626Z" },
+]
+
+[[package]]
 name = "ecdsa"
 version = "0.19.2"
 source = { registry = "https://pypi.org/simple" }
@@ -552,10 +561,13 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "deptry" },
+    { name = "docker-stubs" },
     { name = "mypy" },
     { name = "pylint" },
     { name = "pytest" },
     { name = "ruff" },
+    { name = "types-requests" },
+    { name = "types-urllib3" },
 ]
 
 [package.metadata]
@@ -578,10 +590,13 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "deptry" },
+    { name = "docker-stubs", specifier = "==0.1.0" },
     { name = "mypy" },
     { name = "pylint" },
     { name = "pytest" },
     { name = "ruff", specifier = ">=0.15.17" },
+    { name = "types-requests", specifier = "==2.31.0.6" },
+    { name = "types-urllib3", specifier = "==1.26.25.14" },
 ]
 
 [[package]]
@@ -1359,6 +1374,27 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/94/96/e07752635b98536177fa1f37671c8f3cdde2e724c6bcf6034b2cfb571565/tomlkit-0.15.1.tar.gz", hash = "sha256:e25bbf38843005246210a12982776f27f99cb9be67160e14434d0c0d21ee1e97", size = 180129, upload-time = "2026-07-17T01:48:04.562Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/13/bc/8c13eb66537dce1d2bd3a57132902f38d0e7f5bb46fa9f4daed9fe9d76ee/tomlkit-0.15.1-py3-none-any.whl", hash = "sha256:177a05aece5a8ca5266fd3c448abb47b8d352f09d477d3ca8332db4d89b24304", size = 49449, upload-time = "2026-07-17T01:48:05.728Z" },
+]
+
+[[package]]
+name = "types-requests"
+version = "2.31.0.6"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "types-urllib3" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f9/b8/c1e8d39996b4929b918aba10dba5de07a8b3f4c8487bb61bb79882544e69/types-requests-2.31.0.6.tar.gz", hash = "sha256:cd74ce3b53c461f1228a9b783929ac73a666658f223e28ed29753771477b3bd0", size = 15535, upload-time = "2023-09-27T06:19:38.443Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/5c/a1/6f8dc74d9069e790d604ddae70cb46dcbac668f1bb08136e7b0f2f5cd3bf/types_requests-2.31.0.6-py3-none-any.whl", hash = "sha256:a2db9cb228a81da8348b49ad6db3f5519452dd20a9c1e1a868c83c5fe88fd1a9", size = 14516, upload-time = "2023-09-27T06:19:36.373Z" },
+]
+
+[[package]]
+name = "types-urllib3"
+version = "1.26.25.14"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/73/de/b9d7a68ad39092368fb21dd6194b362b98a1daeea5dcfef5e1adb5031c7e/types-urllib3-1.26.25.14.tar.gz", hash = "sha256:229b7f577c951b8c1b92c1bc2b2fdb0b49847bd2af6d1cc2a2e3dd340f3bda8f", size = 11239, upload-time = "2023-07-20T15:19:31.307Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/11/7b/3fc711b2efea5e85a7a0bbfe269ea944aa767bbba5ec52f9ee45d362ccf3/types_urllib3-1.26.25.14-py3-none-any.whl", hash = "sha256:9683bbb7fb72e32bfe9d2be6e04875fbe1b3eeec3cbb4ea231435aa7fd6b4f0e", size = 15377, upload-time = "2023-07-20T15:19:30.379Z" },
 ]
 
 [[package]]

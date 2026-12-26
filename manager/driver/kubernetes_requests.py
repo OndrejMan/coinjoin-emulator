@@ -33,12 +33,12 @@ def _quota_conflict(error: ApiException) -> bool:
 
 def _retry_delay(error: ApiException, attempt: int) -> float | None:
     if error.status == 429:
-        try:
-            delay = Retry().get_retry_after(error) if error.headers else None
-        except InvalidHeader:
-            return None
-        if delay is not None:
-            return delay
+        retry_after = error.headers.get("Retry-After") if error.headers else None
+        if retry_after is not None:
+            try:
+                return Retry().parse_retry_after(retry_after)
+            except InvalidHeader:
+                return None
     elif not _quota_conflict(error):
         return None
     return float(2 ** attempt)
