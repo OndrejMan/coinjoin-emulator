@@ -642,6 +642,15 @@ class WasabiEngine(EngineBase):
         self.current_round = self._refresh_counter("round", self._get_current_round)
         self.current_block = self._refresh_counter("block", self.node.get_block_count) - self._initial_block
 
+    def _postmix_position(self) -> tuple[int, int] | None:
+        """A stop, settled snapshot or payment may be much later than the start of this poll."""
+        self._refresh_progress()
+        if self._run_limit_reached():
+            if self.postmix_spends is not None:
+                self.postmix_spends.finish_targets()
+            return None
+        return self.current_block, self.current_round
+
     def prepare_wallet_schedules(self, wallets: list[WalletConfig]):
         self.postmix_spends = PostmixSpendSchedule(self.clients, wallets, "wasabi")
         for index, wallet in enumerate(wallets):
@@ -664,7 +673,7 @@ class WasabiEngine(EngineBase):
             self.postmix_spends.finish_targets()
         elif self.postmix_spends.targets:
             postmix = WasabiPostmix(
-                self.postmix_spends, self.node, self.scenario, self.current_block, self.current_round
+                self.postmix_spends, self.node, self.scenario, self.current_block, self.current_round, self._postmix_position
             )
             postmix.update_targets(self.clients)
         self.postmix_spends.update(
