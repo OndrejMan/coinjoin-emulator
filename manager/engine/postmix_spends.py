@@ -103,11 +103,12 @@ class SpendingClient(Protocol):
         min_anon_score: float | None = None,
         unspent: Callable[[str, int], bool] | None = None,
         coin_selection: str = "anon_score",
-    ) -> dict[str, object]:
+    ) -> dict[str, object] | None:
         """Pay mixed coins to ``destination`` without change and describe the transaction.
 
         JoinMarket never merges mixdepths, so it may describe one transaction per
-        mixdepth under ``txids``; ``txid`` is then the first of them.
+        mixdepth under ``txids``; ``txid`` is then the first of them. None means
+        that the run ended before the wallet could send.
         """
 
 
@@ -193,7 +194,10 @@ class PostmixSpendSchedule:
             if target.status in {"waiting", "settling"}:
                 target.status = "horizon"
 
-    def update(self, node: FundingNode, current_block: int, current_round: int, *, at_limit: bool = False) -> None:
+    def update(
+        self, node: FundingNode, current_block: int, current_round: int, *,
+        at_limit: bool = False, position: Callable[[], tuple[int, int] | None] | None = None,
+    ) -> None:
         """Send every due postmix spend; a failed one is retried after a pause."""
         blocked: set[int] = set()
         for spend in self.spends:
@@ -208,23 +212,31 @@ class PostmixSpendSchedule:
                     continue
             elif not spend.due(current_block, current_round):
                 continue
-            self._send(spend, node, current_block, current_round)
+            # Another wallet may have used up the remaining time.
+            now = position() if target and position else (current_block, current_round)
+            if now is None:
+                at_limit = True
+                continue
+            self._send(spend, node, *now)
 
     def _send(self, spend: PostmixSpend, node: FundingNode, current_block: int, current_round: int) -> None:
         """Attempt one spend and record its outcome."""
         client = self.clients[spend.wallet_index]
-        spend.attempts += 1
         try:
             sent = self._pay_out(client, spend, node)
         except Exception as error:  # pylint: disable=broad-exception-caught
+            spend.attempts += 1
             spend.mark_failed(error)
             print(f"- postmix spend of {client.name} failed (attempt {spend.attempts}): {error}")
             return
-        spend.mark_sent(sent | {"round": current_round, "block": current_block})
+        if sent is None:
+            return
+        spend.attempts += 1
+        spend.mark_sent({"round": current_round, "block": current_block} | sent)
         print(f"- {client.name} spent {sent['amount_sats']} sats of mixed coins in {sent['txid']}")
 
     @staticmethod
-    def _pay_out(client: SpendingClient, spend: PostmixSpend, node: FundingNode) -> dict[str, object]:
+    def _pay_out(client: SpendingClient, spend: PostmixSpend, node: FundingNode) -> dict[str, object] | None:
         """Pay the spend's mixed coins to a fresh funding-wallet address."""
         value = None if spend.all else spend.value
         # Stopping cancels the wallet's round, so a wallet still short of mixed coins
@@ -237,7 +249,7 @@ class PostmixSpendSchedule:
         result = client.send_mixed_coins(
             destination, value, spend.min_anon_score, node.is_unspent, spend.coin_selection
         )
-        return result | {"destination": destination}
+        return result | {"destination": destination} if result is not None else None
 
     def store(self, data_path: str) -> None:
         """Write the schedule with the outcome of each spend."""

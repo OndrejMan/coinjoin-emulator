@@ -655,6 +655,7 @@ class WasabiEngine(EngineBase):
         self.postmix_spends = PostmixSpendSchedule(self.clients, wallets, "wasabi")
         for index, wallet in enumerate(wallets):
             cfg = wallet.wasabi
+            self.clients[index].postmix_position = None
             if cfg and cfg.postmix_max_wait_rounds is not None:
                 score = self.scenario.wallet_target(wallet)
                 if not isinstance(score, int):
@@ -663,6 +664,7 @@ class WasabiEngine(EngineBase):
                     score, wallet.delay_rounds or 0, cfg.postmix_max_wait_rounds,
                     100 if cfg.postmix_target_percent is None else cfg.postmix_target_percent,
                 )
+                self.clients[index].postmix_position = self._postmix_position
 
     def update_postmix_spends(self):
         if self.postmix_spends is None:
@@ -678,7 +680,7 @@ class WasabiEngine(EngineBase):
             postmix.update_targets(self.clients)
         self.postmix_spends.update(
             self.node, self.current_block, self.current_round,
-            at_limit=self._run_limit_reached(),
+            at_limit=self._run_limit_reached(), position=self._postmix_position,
         )
 
     def store_engine_data(self, data_path: str):

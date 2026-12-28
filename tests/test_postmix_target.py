@@ -454,6 +454,65 @@ def test_no_overtaking_failed_installment(tmp_path):
     assert client._rpc.call_count == 1
 
 
+@pytest.mark.parametrize("limit", ["round", "block", "neither"])
+def test_second_due_payment_uses_the_position_after_the_first_send(tmp_path, limit):
+    engine, client = setup_wallet(tmp_path)
+    engine.scenario.rounds = 10 if limit == "round" else 11
+    engine.scenario.blocks = 5 if limit == "block" else 6
+    engine.scenario.wallets[0].delay_rounds = 0
+    engine.prepare_wallet_schedules(engine.scenario.wallets)
+    first, last = engine.postmix_spends.spends
+    last.delay_rounds = first.delay_rounds = 3
+    engine.current_round = engine.current_block = 0
+    position = [0, 5]
+    engine._get_current_round = lambda: position[1]
+    engine.node.get_block_count = lambda: 100 + position[0]
+    engine.update_invoice_payments = Mock()
+    engine.update_coinjoins = Mock()
+    sent = []
+
+    def send(request, **_kwargs):
+        assert request["method"] == "send"
+        sent.append(tuple(position))
+        client.list_unspent_coins.return_value.pop(0)
+        position[:] = [5, 10]
+        return {"txid": "out"}
+
+    client._rpc.side_effect = send
+    polls = iter([(1, 6), (4, 9), (5, 10), (6, 11), (6, 11)])
+
+    def next_poll(_seconds):
+        position[:] = next(polls)
+
+    with patch("manager.engine.wasabi_engine.sleep", next_poll):
+        engine.run_engine()
+    assert (first.sent["block"], first.sent["round"]) == (4, 9)
+    if limit == "neither":
+        assert sent == [(4, 9), (5, 10)]
+        assert (last.sent["block"], last.sent["round"]) == (5, 10)
+    else:
+        assert sent == [(4, 9)]
+        engine.node.get_new_address.assert_called_once_with()
+        assert (last.status, last.attempts) == ("not_due", 0)
+
+
+def test_sweep_cannot_send_if_settlement_reaches_limit(tmp_path):
+    engine, client = setup_wallet(tmp_path)
+    engine.update_postmix_spends()
+    engine.update_postmix_spends()
+    sweep = engine.postmix_spends.spends[-1]
+    engine.postmix_spends.spends = [sweep]
+    engine.current_round = 79
+
+    def settle(_unspent):
+        engine.current_round = 80
+
+    client._wait_for_postmix_settlement = settle
+    engine.update_postmix_spends()
+    client._rpc.assert_not_called()
+    assert (sweep.status, sweep.attempts) == ("not_due", 0)
+
+
 def test_stop_precedes_unrelated_slow_withdrawal(tmp_path):
     engine, client = setup_wallet(tmp_path)
     client.list_unspent_coins.return_value[0]["anonymityScore"] = 1
