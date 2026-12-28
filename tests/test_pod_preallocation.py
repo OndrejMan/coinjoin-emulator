@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
+import requests
 from kubernetes.client.exceptions import ApiException
 
 from manager.driver.kubernetes import START_GATE
@@ -18,6 +19,7 @@ from manager.engine.joinmarket_engine import JoinmarketEngine
 from manager.engine.wasabi_engine import WasabiEngine
 from manager.exceptions import KubernetesResourceQuotaError, PodReservationError, StartupError, StartupQuotaError
 from manager.resources import ContainerResources, export_profiles
+from manager.wasabi_clients import WasabiClient
 from manager.wasabi_versions import version_at_least
 from tests.test_kubernetes_driver_contract import driver
 from tests.test_pipeline_contract import load_entrypoint
@@ -266,6 +268,27 @@ def test_planning_does_not_repeat_wasabi_privacy_warnings(cluster, version, caps
     output = capsys.readouterr().out
     assert output.count("ignored for wallet 0") == (2 if version == "2.0.2" else 1)
     assert "ignored for wallet 1" not in output
+
+
+@pytest.mark.parametrize("version", ["2.6.0", "latest"])
+def test_target_check_retries_without_restarting_the_wallet(cluster, version):
+    engine = engine_for(cluster, version)
+    engine.scenario.default_anon_score_target = 7
+    cluster.preallocate([engine.btc_node_container(), *engine.engine_containers()])
+    engine.node = SimpleNamespace(internal_ip=cluster.service_address("btc-node"))
+    engine.backend = SimpleNamespace(internal_ip=cluster.service_address("wasabi-backend"))
+    engine.coordinator = SimpleNamespace(internal_ip=cluster.service_address("wasabi-coordinator"))
+    response = Mock()
+    response.json.return_value = {"result": {"anonScoreTarget": 7}}
+    with (
+        patch.object(WasabiClient(version), "wait_wallet", return_value=True),
+        patch("manager.engine.wasabi_engine.sleep"),
+        patch("manager.wasabi_clients.wasabi_client_base.sleep"),
+        patch("requests.post", side_effect=[requests.ConnectionError(), requests.Timeout(), response]) as rpc,
+    ):
+        assert engine.start_client(0, engine.scenario.wallets[0]) is not None
+    assert [json.loads(c.kwargs["data"])["method"] for c in rpc.call_args_list] == ["getwalletinfo"] * 3
+    cluster.client.patch_namespaced_pod.assert_called_once()
 
 
 @pytest.mark.parametrize("logs", ["disabled", "enabled", "copy_error", "mkdir_error"])

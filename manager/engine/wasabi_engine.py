@@ -523,7 +523,7 @@ class WasabiEngine(EngineBase):
             print(f"- could not start {name} (application timeout {time() - start} seconds)")
             return None
         if target is not None and version in RPC_TARGET_VERSIONS:
-            actual = client.get_wallet_info(timeout=5).get("anonScoreTarget")
+            actual = client.get_wallet_info(timeout=5, repeat=3).get("anonScoreTarget")
             if actual != int(target):
                 raise RuntimeError(f"{name}: requested anonScoreTarget={target}, getwalletinfo returned {actual!r}")
             print(f"- {name} verified anonScoreTarget={actual} via getwalletinfo")

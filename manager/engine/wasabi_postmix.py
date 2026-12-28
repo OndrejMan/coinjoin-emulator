@@ -4,6 +4,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
+import backoff
 import requests
 
 from manager.engine.configuration import ScenarioConfig
@@ -19,7 +20,7 @@ class TargetWallet(Protocol):
 
     def list_unspent_coins(self) -> list[WasabiCoin]: ...
 
-    def get_wallet_info(self, *, timeout: int) -> dict[str, object]: ...
+    def get_wallet_info(self, *, timeout: int, repeat: int) -> dict[str, object]: ...
 
     def stop_coinjoin(self) -> object: ...
 
@@ -67,7 +68,7 @@ class WasabiPostmix:
         return (
             self.block >= client.delay[0]
             and target.qualifies(coins)
-            and self._inventory_current(target, client.get_wallet_info(timeout=5), coins)
+            and self._inventory_current(target, client.get_wallet_info(timeout=5, repeat=3), coins)
         )
 
     def _check_for_stop(self, client: TargetWallet, target: PostmixTarget) -> None:
@@ -86,7 +87,7 @@ class WasabiPostmix:
 
     def _check_settlement(self, index: int, client: TargetWallet, target: PostmixTarget) -> None:
         """Poll once so other wallets can keep mixing while this one settles."""
-        info = client.get_wallet_info(timeout=5)
+        info = client.get_wallet_info(timeout=5, repeat=3)
         if info["coinjoinStatus"] != "Idle":
             return
         coins = client.list_unspent_coins()
@@ -118,7 +119,12 @@ class WasabiPostmix:
             raise RuntimeError("Anonymity target changed before withdrawal")
         if not coins or info["balance"] != sum(c["amount"] for c in coins):
             return False
-        return all(c["confirmed"] and self.node.is_unspent(c["txid"], c["index"]) for c in coins)
+        return all(c["confirmed"] and self._unspent(c) for c in coins)
+
+    @backoff.on_exception(backoff.constant, (requests.Timeout, requests.ConnectionError), max_tries=3, jitter=None)
+    def _unspent(self, coin: WasabiCoin) -> bool:
+        """Only retry the failed gettxout read, never the entire stop or withdrawal."""
+        return self.node.is_unspent(coin["txid"], coin["index"])
 
     def _schedule_fits(self, index: int) -> bool:
         """Every withdrawal must fall strictly before both scenario limits."""

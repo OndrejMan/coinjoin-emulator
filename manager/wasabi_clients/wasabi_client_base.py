@@ -137,11 +137,11 @@ class WasabiClientBase:
         res = self._rpc(request, repeat=3)["address"]
         return res
 
-    def get_wallet_info(self, timeout=None, wallet_name=None):
+    def get_wallet_info(self, timeout=None, wallet_name=None, *, repeat=1):
         request = {
             "method": "getwalletinfo",
         }
-        return self._rpc(request, timeout=timeout, wallet_name=wallet_name)
+        return self._rpc(request, timeout=timeout, wallet_name=wallet_name, repeat=repeat)
 
     def get_balance(self, timeout=None, wallet_name=None):
         return self.get_wallet_info(timeout=timeout, wallet_name=wallet_name)["balance"]
