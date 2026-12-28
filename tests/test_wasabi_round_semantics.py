@@ -103,7 +103,7 @@ def client_env(
 
 
 @pytest.mark.parametrize("version", ["2.6.0", "latest"])
-@pytest.mark.parametrize("target", [2, 5, 10, 35, 100, 301, 1_000_000])
+@pytest.mark.parametrize("target", [2, 5, 10, 35, 100, 301, 1_000_000, 2**31 - 1])
 def test_configured_target_is_passed_and_verified(version, target, capsys):
     env = client_env(version, WasabiConfig(anon_score_target=target), reported=target)
     assert env["WASABI_ANON_SCORE_TARGET"] == str(target)

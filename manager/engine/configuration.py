@@ -7,6 +7,8 @@ from typing import Any
 
 from manager.wasabi_versions import RPC_TARGET_VERSIONS, version_below
 
+MAX_ANON_SCORE_TARGET = 2**31 - 1  # Wasabi parses WASABI_ANON_SCORE_TARGET as System.Int32.
+
 
 class JoinMarketRole(Enum):
     """JoinMarket participant roles."""
@@ -161,8 +163,8 @@ class ScenarioConfig:
             return None
         if isinstance(target, str) and target.isascii() and target.isdecimal():
             target = int(target)
-        if isinstance(target, bool) or not isinstance(target, int) or target < 2:
-            raise ValueError("Wasabi anon_score_target must be an integer of at least 2")
+        if isinstance(target, bool) or not isinstance(target, int) or not 2 <= target <= MAX_ANON_SCORE_TARGET:
+            raise ValueError(f"Wasabi anon_score_target must be an integer from 2 to {MAX_ANON_SCORE_TARGET}")
         return target
 
     @classmethod

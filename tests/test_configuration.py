@@ -301,7 +301,7 @@ def test_wallet_target_precedence_and_round_trip(tmp_path: Path, version: str) -
     assert [reloaded.wallet_target(w) for w in reloaded.wallets] == [35, 1_000_000, 1_000_000, "007", None]
 
 
-@pytest.mark.parametrize("target", [-1, 0, 1, 2.5, True, "bad"])
+@pytest.mark.parametrize("target", [-1, 0, 1, 2.5, True, "bad", 2**31, "2147483648"])
 @pytest.mark.parametrize("use_default", [False, True])
 @pytest.mark.parametrize("version", ["2.6.0", "latest"])
 def test_invalid_target_fails_before_client_startup(
@@ -314,5 +314,5 @@ def test_invalid_target_fails_before_client_startup(
         data["default_anon_score_target"] = target
     else:
         wallet["wasabi"] = {"anon_score_target": target}
-    with pytest.raises(ValueError, match="at least 2"):
+    with pytest.raises(ValueError, match="anon_score_target must be an integer from 2 to 2147483647"):
         load_scenario(tmp_path, data)
