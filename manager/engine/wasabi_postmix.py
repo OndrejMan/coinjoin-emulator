@@ -24,7 +24,7 @@ class TargetWallet(Protocol):
 
 @dataclass(frozen=True)
 class WasabiPostmix:
-    """One poll of all wallets at the same block and round."""
+    """Evaluate target wallets before the shared schedule can block on payments."""
 
     schedule: PostmixSpendSchedule
     node: FundingNode
@@ -32,21 +32,17 @@ class WasabiPostmix:
     block: int
     current_round: int
 
-    def update(self, clients: Sequence[TargetWallet], *, at_limit: bool) -> None:
+    def update_targets(self, clients: Sequence[TargetWallet]) -> None:
         for index, target in self.schedule.targets.items():
             try:
-                self._update_target(index, clients[index], target, at_limit)
+                self._update_target(index, clients[index], target)
             except (KeyError, ValueError, TypeError, RuntimeError, requests.RequestException) as error:
                 target.status = "error"
                 target.error = str(error)
                 print(f"- wallet {index} postmix target check failed: {error}")
-        self.schedule.update(self.node, self.block, self.current_round, at_limit=at_limit)
 
-    def _update_target(self, index: int, client: TargetWallet, target: PostmixTarget, at_limit: bool) -> None:
+    def _update_target(self, index: int, client: TargetWallet, target: PostmixTarget) -> None:
         if target.status not in {"waiting", "settling"}:
-            return
-        if at_limit:
-            target.status = "horizon"
             return
         if self.current_round < target.start_round:
             return

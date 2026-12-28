@@ -653,8 +653,17 @@ class WasabiEngine(EngineBase):
             return
         if self.node is None:
             raise RuntimeError("Bitcoin node is not initialized")
-        postmix = WasabiPostmix(self.postmix_spends, self.node, self.scenario, self.current_block, self.current_round)
-        postmix.update(self.clients, at_limit=self._run_limit_reached())
+        if self._run_limit_reached():
+            self.postmix_spends.finish_targets()
+        elif self.postmix_spends.targets:
+            postmix = WasabiPostmix(
+                self.postmix_spends, self.node, self.scenario, self.current_block, self.current_round
+            )
+            postmix.update_targets(self.clients)
+        self.postmix_spends.update(
+            self.node, self.current_block, self.current_round,
+            at_limit=self._run_limit_reached(),
+        )
 
     def store_engine_data(self, data_path: str):
         if self.postmix_spends is not None:
