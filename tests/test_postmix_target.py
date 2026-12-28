@@ -431,3 +431,26 @@ def test_no_overtaking_failed_installment(tmp_path):
     engine.update_postmix_spends()
     assert [s.status for s in engine.postmix_spends.spends] == ["failed", "not_due"]
     assert client._rpc.call_count == 1
+
+
+def test_stop_precedes_unrelated_slow_withdrawal(tmp_path):
+    engine, client = setup_wallet(tmp_path)
+    client.list_unspent_coins.return_value[0]["anonymityScore"] = 1
+    other = Mock()
+    other.name = "background"
+    engine.clients.append(other)
+    background = scenario(tmp_path, wasabi={"postmix_spends": [{"all": True}]})
+    engine.prepare_wallet_schedules([*engine.scenario.wallets, *background.wallets])
+    engine.current_round = 67
+    events = []
+    client.stop_coinjoin.side_effect = lambda: events.append(("stop", engine.current_round))
+
+    def slow_payment(*_args):
+        events.append(("payment", engine.current_round))
+        engine.current_round = 68
+        return {"txid": "other", "amount_sats": 5000}
+
+    other.send_mixed_coins.side_effect = slow_payment
+    engine.update_postmix_spends()
+    assert events == [("stop", 67), ("payment", 67)]
+    assert engine.postmix_spends.targets[0].stop_requested_round == 67
