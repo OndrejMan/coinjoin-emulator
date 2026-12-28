@@ -21,6 +21,8 @@ class TargetWallet(Protocol):
 
     def get_wallet_info(self, *, timeout: int) -> dict[str, object]: ...
 
+    def stop_coinjoin(self) -> object: ...
+
 
 @dataclass(frozen=True)
 class WasabiPostmix:
@@ -65,6 +67,7 @@ class WasabiPostmix:
             return
 
         target.stop_requested_round = self.current_round
+        client.stop_coinjoin()
         target.status = "settling"
 
     def _check_settlement(self, index: int, client: TargetWallet, target: PostmixTarget) -> None:

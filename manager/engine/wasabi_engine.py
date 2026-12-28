@@ -734,6 +734,9 @@ class WasabiEngine(EngineBase):
         start, stop = [], []
         for index, client in enumerate(self.clients):
             target = self.postmix_spends.targets.get(index) if self.postmix_spends else None
+            if target and target.status == "settling":
+                # The stop was already requested before dispatching payments.
+                continue
             if start_condition(client) and (target is None or target.status == "waiting"):
                 start.append(client)
             else:
