@@ -752,6 +752,8 @@ class WasabiEngine(EngineBase):
                 last_round, last_progress = self.current_round, time()
             elif stall_timeout and (waited := time() - last_progress) >= stall_timeout:
                 early_end = self.early_end = self._round_stall_record(waited, stall_timeout)
+                if self.postmix_spends is not None:
+                    self.postmix_spends.finish_targets()
                 break
 
             self.update_invoice_payments()
