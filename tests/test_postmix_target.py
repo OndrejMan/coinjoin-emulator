@@ -46,6 +46,21 @@ def test_invalid_target_schedule(tmp_path, changes):
         scenario(tmp_path, **changes)
 
 
+@pytest.mark.parametrize("first, second, field", [
+    ({"delay_rounds": 6}, {"delay_rounds": 3}, "delay_rounds"),
+    ({"delay_blocks": 4}, {"delay_blocks": 3, "delay_rounds": 1}, "delay_blocks"),
+    ({"delay_rounds": 1}, {"delay_blocks": 2}, "delay_rounds"),
+    ({"delay_blocks": 1}, {"delay_blocks": None}, "delay_blocks"),
+])
+def test_target_schedule_rejects_decreasing_delays(tmp_path, first, second, field):
+    with pytest.raises(ValueError, match=rf"wallets\[0\]\.wasabi\.postmix_spends\[1\]\.{field}"):
+        scenario(tmp_path, wasabi={
+            "anon_score_target": 10,
+            "postmix_max_wait_rounds": 60,
+            "postmix_spends": [{"all": True, **first}, {"value": 5000, **second}],
+        })
+
+
 def setup_wallet(tmp_path):
     engine = object.__new__(WasabiEngine)
     engine.current_block = 100
@@ -188,7 +203,9 @@ def test_invalid_percent(tmp_path, percent):
 @pytest.mark.parametrize("fields", [{}, {"postmix_max_wait_rounds": None}, {"postmix_target_percent": 99}])
 def test_absent_wait_keeps_absolute_timing(tmp_path, fields):
     engine, client = setup_wallet(tmp_path)
-    engine.scenario = scenario(tmp_path, wasabi={**fields, "postmix_spends": [{"value": 5000, "delay_rounds": 8}]})
+    engine.scenario = scenario(tmp_path, wasabi={**fields, "postmix_spends": [
+        {"all": True, "delay_rounds": 36}, {"value": 5000, "delay_rounds": 8},
+    ]})
     engine.prepare_wallet_schedules(engine.scenario.wallets)
     engine.update_postmix_spends()
     assert not engine.postmix_spends.targets
