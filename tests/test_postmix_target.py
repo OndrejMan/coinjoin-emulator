@@ -49,9 +49,12 @@ def setup_wallet(tmp_path):
     engine = object.__new__(WasabiEngine)
     engine.current_block = 100
     engine.current_round = 30
+    engine._initial_block = 0
+    engine._get_current_round = lambda: engine.current_round
     engine.scenario = scenario(tmp_path)
     assert engine.scenario.to_dict()["wallets"][0]["wasabi"]["postmix_max_wait_rounds"] == 60
     engine.node = Mock()
+    engine.node.get_block_count = lambda: engine.current_block
     engine.node.get_new_address.return_value = "outside"
     engine.node.is_unspent.return_value = True
     client = WasabiClientBase(version="2.6.0")
@@ -454,3 +457,41 @@ def test_stop_precedes_unrelated_slow_withdrawal(tmp_path):
     engine.update_postmix_spends()
     assert events == [("stop", 67), ("payment", 67)]
     assert engine.postmix_spends.targets[0].stop_requested_round == 67
+
+
+def test_slow_target_check_cannot_backdate_a_stop_or_authorize_late_payment(tmp_path):
+    engine, client = setup_wallet(tmp_path)
+    engine.current_round = 66
+    engine._get_current_round = Mock(return_value=68)
+    engine.update_postmix_spends()
+    engine.update_postmix_spends()
+    target = engine.postmix_spends.targets[0]
+    assert (target.stop_requested_round, target.status) == (68, "timeout")
+    client._rpc.assert_not_called()
+
+
+def test_deadline_stop_does_not_backdate_a_later_observation(tmp_path):
+    engine, client = setup_wallet(tmp_path)
+    engine.current_round = 67
+
+    def read_coins():
+        client.stop_coinjoin.assert_called_once_with()
+        engine.current_round = 68
+        return client.list_unspent_coins.return_value
+
+    client.list_unspent_coins.side_effect = read_coins
+    engine.update_postmix_spends()
+    engine.update_postmix_spends()
+    target = engine.postmix_spends.targets[0]
+    assert (target.stop_requested_round, target.first_eligible_round, target.round) == (67, 68, 68)
+    assert target.status == "ready"
+
+
+def test_run_limit_during_inventory_check_closes_pending_target(tmp_path):
+    engine, client = setup_wallet(tmp_path)
+    engine.update_postmix_spends()
+    engine._get_current_round = Mock(return_value=engine.scenario.rounds)
+    engine.update_postmix_spends()
+    target = engine.postmix_spends.targets[0]
+    assert (target.status, target.round) == ("horizon", None)
+    client._rpc.assert_not_called()

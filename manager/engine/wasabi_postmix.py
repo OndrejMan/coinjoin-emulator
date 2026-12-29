@@ -1,6 +1,6 @@
 """Check Wasabi wallet targets before the shared schedule attempts withdrawals."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -24,7 +24,7 @@ class TargetWallet(Protocol):
     def stop_coinjoin(self) -> object: ...
 
 
-@dataclass(frozen=True)
+@dataclass
 class WasabiPostmix:
     """Evaluate target wallets before the shared schedule can block on payments."""
 
@@ -33,6 +33,14 @@ class WasabiPostmix:
     scenario: ScenarioConfig
     block: int
     current_round: int
+    position: Callable[[], tuple[int, int] | None]
+
+    def _refresh(self) -> bool:
+        position = self.position()
+        if position is None:
+            return False
+        self.block, self.current_round = position
+        return True
 
     def update_targets(self, clients: Sequence[TargetWallet]) -> None:
         for index, target in self.schedule.targets.items():
@@ -54,21 +62,27 @@ class WasabiPostmix:
         else:
             self._check_settlement(index, client, target)
 
-    def _check_for_stop(self, client: TargetWallet, target: PostmixTarget) -> None:
-        """Stop at the deadline even if the last outputs are still pending."""
+    def _eligible(self, client: TargetWallet, target: PostmixTarget) -> bool:
         coins = client.list_unspent_coins()
-        if (
+        return (
             self.block >= client.delay[0]
             and target.qualifies(coins)
             and self._inventory_current(target, client.get_wallet_info(timeout=5), coins)
-        ):
-            target.first_eligible_round = self.current_round
-        elif self.current_round < target.deadline:
+        )
+
+    def _check_for_stop(self, client: TargetWallet, target: PostmixTarget) -> None:
+        """At the deadline, request the stop before waiting on any wallet reads."""
+        at_deadline = self.current_round >= target.deadline
+        if not at_deadline and not self._eligible(client, target):
+            return
+        if not self._refresh():
             return
 
         target.stop_requested_round = self.current_round
         client.stop_coinjoin()
         target.status = "settling"
+        if not at_deadline or (self._eligible(client, target) and self._refresh()):
+            target.first_eligible_round = self.current_round
 
     def _check_settlement(self, index: int, client: TargetWallet, target: PostmixTarget) -> None:
         """Poll once so other wallets can keep mixing while this one settles."""
@@ -76,7 +90,7 @@ class WasabiPostmix:
         if info["coinjoinStatus"] != "Idle":
             return
         coins = client.list_unspent_coins()
-        if not self._inventory_current(target, info, coins):
+        if not self._inventory_current(target, info, coins) or not self._refresh():
             return
 
         # A final round can lower the share. Resume only while there is time to mix.

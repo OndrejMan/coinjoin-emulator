@@ -127,6 +127,7 @@ class WasabiEngine(EngineBase):
         self.coordinator: WasabiCoordinatorProtocol | None = None
         self.backend: WasabiBackendProtocol | None = None
         self.backend_architecture: BackendArchitecture | None = None
+        self._initial_block = 0
         self.round_ids: set[str] = set()
         self.round_stall_timeout = int(getattr(args, "round_stall_timeout", DEFAULT_ROUND_STALL_TIMEOUT))
         super().__init__(args, driver, WASABI_CLIENT_DATA_PATH)
@@ -635,6 +636,21 @@ class WasabiEngine(EngineBase):
             self.scenario.blocks > 0 and self.current_block >= self.scenario.blocks
         )
 
+    def _refresh_progress(self) -> None:
+        if self.node is None:
+            raise RuntimeError("Bitcoin node is not initialized")
+        self.current_round = self._refresh_counter("round", self._get_current_round)
+        self.current_block = self._refresh_counter("block", self.node.get_block_count) - self._initial_block
+
+    def _postmix_position(self) -> tuple[int, int] | None:
+        """A stop, settled snapshot or payment may be much later than the start of this poll."""
+        self._refresh_progress()
+        if self._run_limit_reached():
+            if self.postmix_spends is not None:
+                self.postmix_spends.finish_targets()
+            return None
+        return self.current_block, self.current_round
+
     def prepare_wallet_schedules(self, wallets: list[WalletConfig]):
         self.postmix_spends = PostmixSpendSchedule(self.clients, wallets, "wasabi")
         for index, wallet in enumerate(wallets):
@@ -657,7 +673,7 @@ class WasabiEngine(EngineBase):
             self.postmix_spends.finish_targets()
         elif self.postmix_spends.targets:
             postmix = WasabiPostmix(
-                self.postmix_spends, self.node, self.scenario, self.current_block, self.current_round
+                self.postmix_spends, self.node, self.scenario, self.current_block, self.current_round, self._postmix_position
             )
             postmix.update_targets(self.clients)
         self.postmix_spends.update(
@@ -752,13 +768,12 @@ class WasabiEngine(EngineBase):
         print("Running simulation")
         if self.node is None:
             raise RuntimeError("Bitcoin node is not initialized")
-        initial_block = self.node.get_block_count()
+        self._initial_block = self.node.get_block_count()
         stall_timeout = self._round_stall_timeout()
         last_round, last_progress = self.current_round, time()
         early_end: dict[str, object] | None = None
         while not self._run_limit_reached():
-            self.current_round = self._refresh_counter("round", self._get_current_round)
-            self.current_block = self._refresh_counter("block", self.node.get_block_count) - initial_block
+            self._refresh_progress()
 
             if self.current_round != last_round:
                 last_round, last_progress = self.current_round, time()
