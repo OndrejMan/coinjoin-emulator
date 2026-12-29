@@ -5,7 +5,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from manager.wasabi_versions import version_below
+from manager.wasabi_versions import RPC_TARGET_VERSIONS, version_below
 
 
 class JoinMarketRole(Enum):
@@ -124,6 +124,26 @@ class ScenarioConfig:
     backend: dict[str, Any] | None = None
     extra_fields: dict[str, Any] = dataclass_field(default_factory=dict)
     distributor_fee_rate: int | None = None  # sat/vB for initial and delayed funding
+
+    def __post_init__(self) -> None:
+        for wallet in self.wallets:
+            self.wallet_target(wallet)
+
+    def wallet_target(self, wallet: WalletConfig) -> int | str | None:
+        """Resolve the requested anonymity target before applying client support checks."""
+        target = wallet.wasabi.anon_score_target if wallet.wasabi else None
+        if (wallet.version or self.default_version) not in RPC_TARGET_VERSIONS:
+            # Legacy clients inherit defaults only when the entire Wasabi config is absent.
+            return target if wallet.wasabi else self.default_anon_score_target
+        if target is None:
+            target = self.default_anon_score_target
+        if target is None:
+            return None
+        if isinstance(target, str) and target.isascii() and target.isdecimal():
+            target = int(target)
+        if isinstance(target, bool) or not isinstance(target, int) or target < 2:
+            raise ValueError("Wasabi anon_score_target must be an integer of at least 2")
+        return target
 
     @classmethod
     def from_json_config(cls, filepath: str | Path) -> "ScenarioConfig":

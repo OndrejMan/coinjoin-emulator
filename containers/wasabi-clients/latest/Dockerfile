@@ -9,6 +9,9 @@ WORKDIR /src
 COPY fetch_upstream.sh /src/
 RUN ./fetch_upstream.sh "$WASABI_REF" /src/wasabi /src/wasabi-upstream.json
 
+COPY anon_score_target.patch /src/
+RUN git -C /src/wasabi apply /src/anon_score_target.patch
+
 WORKDIR /src/wasabi/WalletWasabi.Daemon
 # NuGet Audit can flag a transitive dependency pinned by a release, and warnings
 # are errors here, so an unchanged rebuild would fail.

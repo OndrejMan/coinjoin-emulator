@@ -9,6 +9,8 @@ compared as number tuples, and ``latest`` sorts after every numbered release.
 import math
 
 LATEST = "latest"
+# Only these clients expose anonScoreTarget in getwalletinfo.
+RPC_TARGET_VERSIONS = ("2.6.0", LATEST)
 FIRST_STANDARD_CLIENT = "2.0.4"
 FIRST_COORDINATOR = "2.6.0"
 # Upstream removed the separate backend in 2.7: clients read block filters from the
