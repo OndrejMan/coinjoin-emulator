@@ -653,8 +653,17 @@ class WasabiEngine(EngineBase):
             return
         if self.node is None:
             raise RuntimeError("Bitcoin node is not initialized")
-        postmix = WasabiPostmix(self.postmix_spends, self.node, self.scenario, self.current_block, self.current_round)
-        postmix.update(self.clients, at_limit=self._run_limit_reached())
+        if self._run_limit_reached():
+            self.postmix_spends.finish_targets()
+        elif self.postmix_spends.targets:
+            postmix = WasabiPostmix(
+                self.postmix_spends, self.node, self.scenario, self.current_block, self.current_round
+            )
+            postmix.update_targets(self.clients)
+        self.postmix_spends.update(
+            self.node, self.current_block, self.current_round,
+            at_limit=self._run_limit_reached(),
+        )
 
     def store_engine_data(self, data_path: str):
         if self.postmix_spends is not None:
@@ -725,6 +734,9 @@ class WasabiEngine(EngineBase):
         start, stop = [], []
         for index, client in enumerate(self.clients):
             target = self.postmix_spends.targets.get(index) if self.postmix_spends else None
+            if target and target.status == "settling":
+                # The stop was already requested before dispatching payments.
+                continue
             if start_condition(client) and (target is None or target.status == "waiting"):
                 start.append(client)
             else:
@@ -752,6 +764,8 @@ class WasabiEngine(EngineBase):
                 last_round, last_progress = self.current_round, time()
             elif stall_timeout and (waited := time() - last_progress) >= stall_timeout:
                 early_end = self.early_end = self._round_stall_record(waited, stall_timeout)
+                if self.postmix_spends is not None:
+                    self.postmix_spends.finish_targets()
                 break
 
             self.update_invoice_payments()

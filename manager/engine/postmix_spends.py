@@ -187,6 +187,12 @@ class PostmixSpendSchedule:
         if self.spends:
             print(f"- scheduled {len(self.spends)} postmix spends")
 
+    def finish_targets(self) -> None:
+        """Close pending observations without dispatching payments."""
+        for target in self.targets.values():
+            if target.status in {"waiting", "settling"}:
+                target.status = "horizon"
+
     def update(self, node: FundingNode, current_block: int, current_round: int, *, at_limit: bool = False) -> None:
         """Send every due postmix spend; a failed one is retried after a pause."""
         blocked: set[int] = set()

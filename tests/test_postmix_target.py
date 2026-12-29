@@ -401,6 +401,27 @@ def test_fractional_threshold_uses_exact_satoshis(tmp_path):
     assert not PostmixTarget(10, 7, 60).measure(coins, 102, 22)
 
 
+@pytest.mark.parametrize("pending", ["waiting", "settling"])
+def test_round_stall_closes_unfinished_targets_without_paying(tmp_path, pending):
+    engine, client = setup_wallet(tmp_path)
+    if pending == "waiting":
+        client.list_unspent_coins.return_value[0]["anonymityScore"] = 1
+    engine._get_current_round = Mock(return_value=30)
+    engine.node.get_block_count = Mock(return_value=100)
+    engine.update_invoice_payments = Mock()
+    engine.update_coinjoins = Mock()
+    with (
+        patch("manager.engine.wasabi_engine.time", side_effect=[0, 1, engine.round_stall_timeout]),
+        patch("manager.engine.wasabi_engine.sleep"),
+    ):
+        engine.run_engine()
+    engine.store_engine_data(tmp_path)
+    target = json.loads((tmp_path / "postmix_spends.json").read_text())["targets"]["0"]
+    assert target["status"] == "horizon"
+    assert target["stop_requested_round"] == (30 if pending == "settling" else None)
+    client._rpc.assert_not_called()
+
+
 def test_no_overtaking_failed_installment(tmp_path):
     engine, client = setup_wallet(tmp_path)
     engine.update_postmix_spends()
@@ -410,3 +431,26 @@ def test_no_overtaking_failed_installment(tmp_path):
     engine.update_postmix_spends()
     assert [s.status for s in engine.postmix_spends.spends] == ["failed", "not_due"]
     assert client._rpc.call_count == 1
+
+
+def test_stop_precedes_unrelated_slow_withdrawal(tmp_path):
+    engine, client = setup_wallet(tmp_path)
+    client.list_unspent_coins.return_value[0]["anonymityScore"] = 1
+    other = Mock()
+    other.name = "background"
+    engine.clients.append(other)
+    background = scenario(tmp_path, wasabi={"postmix_spends": [{"all": True}]})
+    engine.prepare_wallet_schedules([*engine.scenario.wallets, *background.wallets])
+    engine.current_round = 67
+    events = []
+    client.stop_coinjoin.side_effect = lambda: events.append(("stop", engine.current_round))
+
+    def slow_payment(*_args):
+        events.append(("payment", engine.current_round))
+        engine.current_round = 68
+        return {"txid": "other", "amount_sats": 5000}
+
+    other.send_mixed_coins.side_effect = slow_payment
+    engine.update_postmix_spends()
+    assert events == [("stop", 67), ("payment", 67)]
+    assert engine.postmix_spends.targets[0].stop_requested_round == 67
