@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
+import requests
 
 from manager.engine.configuration import ScenarioConfig
 from manager.engine.postmix_spends import PostmixTarget
@@ -457,6 +458,38 @@ def test_stop_precedes_unrelated_slow_withdrawal(tmp_path):
     engine.update_postmix_spends()
     assert events == [("stop", 67), ("payment", 67)]
     assert engine.postmix_spends.targets[0].stop_requested_round == 67
+
+
+@pytest.mark.parametrize("settling", [False, True])
+@pytest.mark.parametrize("failures", [2, 3])
+def test_target_read_retries_transient_failures_only(tmp_path, settling, failures):
+    engine, client = setup_wallet(tmp_path)
+    if settling:
+        engine.update_postmix_spends()
+    info = client.get_wallet_info.return_value
+    del client.get_wallet_info, client._rpc
+    response = Mock()
+    response.json.return_value = {"result": info}
+    errors = [requests.Timeout(), requests.ConnectionError(), requests.Timeout()]
+    with (
+        patch("manager.wasabi_clients.wasabi_client_base.sleep"),
+        patch("requests.post", side_effect=[*errors[:failures], response]) as rpc,
+    ):
+        engine.update_postmix_spends()
+    assert [json.loads(c.kwargs["data"])["method"] for c in rpc.call_args_list] == ["getwalletinfo"] * 3
+    expected = "ready" if settling else "settling"
+    assert engine.postmix_spends.targets[0].status == ("error" if failures == 3 else expected)
+
+
+def test_target_retries_only_the_failed_output_check(tmp_path):
+    engine, client = setup_wallet(tmp_path)
+    engine.node.is_unspent.side_effect = [True, requests.Timeout(), requests.ConnectionError(), True]
+    with patch("time.sleep"):
+        engine.update_postmix_spends()
+    assert [c.args for c in engine.node.is_unspent.call_args_list] == [("a", 0), ("b", 1), ("b", 1), ("b", 1)]
+    assert engine.postmix_spends.targets[0].status == "settling"
+    client.stop_coinjoin.assert_called_once_with()
+    client._rpc.assert_not_called()
 
 
 def test_slow_target_check_cannot_backdate_a_stop_or_authorize_late_payment(tmp_path):
