@@ -783,3 +783,21 @@ def test_gate_confirmation_shares_the_patch_deadline(cluster, elapsed):
         assert 0 < connect and 0 < read and connect + read <= 30 - elapsed
     else:
         api.read_namespaced_pod.assert_not_called()
+
+
+@pytest.mark.parametrize("version,names", [
+    ("2.6.0", ["btc-node", "wasabi-client:2.6.0", "wasabi-backend:2.6.0", "wasabi-coordinator:2.6.0"]),
+    ("latest", ["btc-node", "wasabi-client:latest", "wasabi-coordinator:latest"]),
+    ("joinmarket", ["btc-node", "irc-server", "joinmarket-client-server"]),
+])
+def test_all_pods_use_locked_images_including_delayed_clients(cluster, version, names):
+    engine = engine_for(cluster, version)
+    engine.args.image_prefix = "ghcr.io/test/"
+    locked = {name: f"ghcr.io/test/{name.split(':')[0]}@sha256:{i:064x}" for i, name in enumerate(names)}
+    engine.args.pod_images = load_entrypoint().pod_images(json.dumps(locked))
+    cluster.preallocate([engine.btc_node_container(), *engine.engine_containers()])
+    pods = [call.kwargs["body"] for call in cluster.client.create_namespaced_pod.call_args_list]
+    assert {pod["spec"]["containers"][0]["image"] for pod in pods} == set(locked.values())
+    del engine.args.pod_images["btc-node"]
+    with pytest.raises(ValueError, match="missing btc-node"):
+        engine.btc_node_container()

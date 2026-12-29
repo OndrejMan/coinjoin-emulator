@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import re
 import signal
@@ -35,6 +36,20 @@ def handle_shutdown_signal(signum, frame):
 
 RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
 DEFAULT_BTC_DOWNLOAD_PATH = "btc-node:/home/bitcoin/data/"
+
+
+def pod_images(value: str) -> dict[str, str]:
+    """The pipeline fixes each versioned pod image at submission time."""
+    try:
+        images = json.loads(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("expected a JSON object of pod images") from error
+    if not isinstance(images, dict) or not images or any(
+        not isinstance(ref, str) or not re.fullmatch(r"[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}", ref)
+        for ref in images.values()
+    ):
+        raise argparse.ArgumentTypeError("expected pod names mapped to name@sha256:<digest>")
+    return images
 
 
 def timezone_name(value: str) -> str:
@@ -242,7 +257,8 @@ def seconds_or_off(value):
 
 
 def add_run_controls(run_subparser):
-    """Resource overrides and timeouts for a single run."""
+    """Pod images, resource overrides and timeouts for a single run."""
+    run_subparser.add_argument("--pod-images", type=pod_images, help="JSON image lock supplied by the pipeline")
     run_subparser.add_argument(
         "--pod-resources",
         help="JSON overrides by emulator pod role (cpu_request, cpu_limit, memory_request_mib, memory_limit_mib)",
@@ -417,6 +433,8 @@ if __name__ == "__main__":
     parser = build_parser()
     args = parser.parse_args()
 
+    if getattr(args, "pod_images", None) is not None and args.driver != "kubernetes":
+        parser.error("--pod-images requires Kubernetes")
     if getattr(args, "pod_resources", None) is not None and args.driver not in ("kubernetes", "openshift"):
         parser.error("--pod-resources requires Kubernetes or OpenShift")
     if getattr(args, "preallocate_pods", False) and args.driver != "kubernetes":
