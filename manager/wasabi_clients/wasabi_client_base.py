@@ -78,6 +78,7 @@ class WasabiClientBase:
         self.stop = stop
         self.send_fee_rate: int | None = None  # sat/vB for this client's send RPC only
         self.terminal_state: Callable[[str], str | None] | None = None
+        self.postmix_position: Callable[[], tuple[int, int] | None] | None = None
 
     def _rpc(self, request, wallet=True, timeout=5, repeat=1, wallet_name=None):
         request["jsonrpc"] = "2.0"
@@ -219,7 +220,7 @@ class WasabiClientBase:
         min_anon_score: float | None = None,
         unspent: Callable[[str, int], bool] | None = None,
         coin_selection: str = "anon_score",
-    ) -> dict[str, object]:
+    ) -> dict[str, object] | None:
         """Spend mixed coins to ``destination`` in one transaction without change.
 
         Confirmed coins with an anonymity score of at least ``min_anon_score``
@@ -229,7 +230,8 @@ class WasabiClientBase:
         paid out with the fee subtracted, so no change output re-enters the wallet
         as fresh liquidity. ``unspent`` drops coins the node already sees spent.
         The schedule stops mixing before this call; a 2.6 all-spend waits for
-        settlement against the node before selecting its coins.
+        settlement against the node before selecting its coins. Return None if a
+        target-based schedule reached its limit before the send RPC.
         """
         if value is None and unspent is not None:
             self._wait_for_postmix_settlement(unspent)
@@ -243,8 +245,16 @@ class WasabiClientBase:
                 "password": "",
             },
         }
+        # Settlement and coin selection can span several blocks or rounds.
+        timing = {}
+        if self.postmix_position is not None:
+            position = self.postmix_position()
+            if position is None:
+                return None
+            timing = {"block": position[0], "round": position[1]}
         result = self._rpc(request, timeout=None)
         return {
+            **timing,
             "txid": result.get("txid") if isinstance(result, dict) else None,
             "amount_sats": total,
             "coins": [

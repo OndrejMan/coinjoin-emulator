@@ -46,6 +46,21 @@ def test_invalid_target_schedule(tmp_path, changes):
         scenario(tmp_path, **changes)
 
 
+@pytest.mark.parametrize("first, second, field", [
+    ({"delay_rounds": 6}, {"delay_rounds": 3}, "delay_rounds"),
+    ({"delay_blocks": 4}, {"delay_blocks": 3, "delay_rounds": 1}, "delay_blocks"),
+    ({"delay_rounds": 1}, {"delay_blocks": 2}, "delay_rounds"),
+    ({"delay_blocks": 1}, {"delay_blocks": None}, "delay_blocks"),
+])
+def test_target_schedule_rejects_decreasing_delays(tmp_path, first, second, field):
+    with pytest.raises(ValueError, match=rf"wallets\[0\]\.wasabi\.postmix_spends\[1\]\.{field}"):
+        scenario(tmp_path, wasabi={
+            "anon_score_target": 10,
+            "postmix_max_wait_rounds": 60,
+            "postmix_spends": [{"all": True, **first}, {"value": 5000, **second}],
+        })
+
+
 def setup_wallet(tmp_path):
     engine = object.__new__(WasabiEngine)
     engine.current_block = 100
@@ -188,7 +203,9 @@ def test_invalid_percent(tmp_path, percent):
 @pytest.mark.parametrize("fields", [{}, {"postmix_max_wait_rounds": None}, {"postmix_target_percent": 99}])
 def test_absent_wait_keeps_absolute_timing(tmp_path, fields):
     engine, client = setup_wallet(tmp_path)
-    engine.scenario = scenario(tmp_path, wasabi={**fields, "postmix_spends": [{"value": 5000, "delay_rounds": 8}]})
+    engine.scenario = scenario(tmp_path, wasabi={**fields, "postmix_spends": [
+        {"all": True, "delay_rounds": 36}, {"value": 5000, "delay_rounds": 8},
+    ]})
     engine.prepare_wallet_schedules(engine.scenario.wallets)
     engine.update_postmix_spends()
     assert not engine.postmix_spends.targets
@@ -435,6 +452,65 @@ def test_no_overtaking_failed_installment(tmp_path):
     engine.update_postmix_spends()
     assert [s.status for s in engine.postmix_spends.spends] == ["failed", "not_due"]
     assert client._rpc.call_count == 1
+
+
+@pytest.mark.parametrize("limit", ["round", "block", "neither"])
+def test_second_due_payment_uses_the_position_after_the_first_send(tmp_path, limit):
+    engine, client = setup_wallet(tmp_path)
+    engine.scenario.rounds = 10 if limit == "round" else 11
+    engine.scenario.blocks = 5 if limit == "block" else 6
+    engine.scenario.wallets[0].delay_rounds = 0
+    engine.prepare_wallet_schedules(engine.scenario.wallets)
+    first, last = engine.postmix_spends.spends
+    last.delay_rounds = first.delay_rounds = 3
+    engine.current_round = engine.current_block = 0
+    position = [0, 5]
+    engine._get_current_round = lambda: position[1]
+    engine.node.get_block_count = lambda: 100 + position[0]
+    engine.update_invoice_payments = Mock()
+    engine.update_coinjoins = Mock()
+    sent = []
+
+    def send(request, **_kwargs):
+        assert request["method"] == "send"
+        sent.append(tuple(position))
+        client.list_unspent_coins.return_value.pop(0)
+        position[:] = [5, 10]
+        return {"txid": "out"}
+
+    client._rpc.side_effect = send
+    polls = iter([(1, 6), (4, 9), (5, 10), (6, 11), (6, 11)])
+
+    def next_poll(_seconds):
+        position[:] = next(polls)
+
+    with patch("manager.engine.wasabi_engine.sleep", next_poll):
+        engine.run_engine()
+    assert (first.sent["block"], first.sent["round"]) == (4, 9)
+    if limit == "neither":
+        assert sent == [(4, 9), (5, 10)]
+        assert (last.sent["block"], last.sent["round"]) == (5, 10)
+    else:
+        assert sent == [(4, 9)]
+        engine.node.get_new_address.assert_called_once_with()
+        assert (last.status, last.attempts) == ("not_due", 0)
+
+
+def test_sweep_cannot_send_if_settlement_reaches_limit(tmp_path):
+    engine, client = setup_wallet(tmp_path)
+    engine.update_postmix_spends()
+    engine.update_postmix_spends()
+    sweep = engine.postmix_spends.spends[-1]
+    engine.postmix_spends.spends = [sweep]
+    engine.current_round = 79
+
+    def settle(_unspent):
+        engine.current_round = 80
+
+    client._wait_for_postmix_settlement = settle
+    engine.update_postmix_spends()
+    client._rpc.assert_not_called()
+    assert (sweep.status, sweep.attempts) == ("not_due", 0)
 
 
 def test_stop_precedes_unrelated_slow_withdrawal(tmp_path):

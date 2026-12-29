@@ -2,6 +2,7 @@ import json
 from dataclasses import asdict, dataclass, fields
 from dataclasses import field as dataclass_field
 from enum import Enum
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -130,7 +131,7 @@ class ScenarioConfig:
     distributor_fee_rate: int | None = None  # sat/vB for initial and delayed funding
 
     def __post_init__(self) -> None:
-        for wallet in self.wallets:
+        for wallet_index, wallet in enumerate(self.wallets):
             target = self.wallet_target(wallet)
             if wallet.wasabi is None:
                 continue
@@ -150,6 +151,12 @@ class ScenarioConfig:
             if not wallet.funds or any(isinstance(f, FundConfig) and (f.delay_rounds or f.delay_blocks)
                                        for f in wallet.funds):
                 raise ValueError("postmix_max_wait_rounds requires all wallet funding up front")
+            for index, (previous, spend) in enumerate(pairwise(wallet.wasabi.postmix_spends), start=1):
+                path = f"wallets[{wallet_index}].wasabi.postmix_spends[{index}]"
+                if (spend.delay_rounds or 0) < (previous.delay_rounds or 0):
+                    raise ValueError(f"{path}.delay_rounds must not decrease")
+                if (spend.delay_blocks or 0) < (previous.delay_blocks or 0):
+                    raise ValueError(f"{path}.delay_blocks must not decrease")
 
     def wallet_target(self, wallet: WalletConfig) -> int | str | None:
         """Resolve the requested anonymity target before applying client support checks."""
