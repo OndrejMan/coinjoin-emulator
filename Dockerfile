@@ -24,7 +24,7 @@ ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
 # Locked dependency metadata first, so the layer is cached across source changes.
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --locked --no-dev --no-install-project
 
 COPY . .
 
@@ -34,5 +34,9 @@ RUN mkdir /app/logs && chown -R 1000:1000 /app/logs
 
 ENV PYTHONPATH=/app
 ENV IN_CLUSTER=true
+
+RUN uv sync --locked --no-dev --no-install-project --check \
+    && uv pip check \
+    && python tests/test_imports.py
 
 CMD ["python", "-u", "manager.py", "--help"]

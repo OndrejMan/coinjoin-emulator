@@ -33,19 +33,23 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --frozen
+        run: |
+          uv lock --check
+          uv sync --locked
+          uv pip check
+          uv run --locked deptry .
 
       - name: Run tests
-        run: uv run pytest
+        run: uv run --locked pytest
 
       - name: Run Ruff
-        run: uv run ruff check .
+        run: uv run --locked ruff check .
 
       - name: Run mypy
-        run: uv run mypy manager
+        run: uv run --locked mypy manager
 
       - name: Run pylint
-        run: uv run pylint manager manager.py
+        run: uv run --locked pylint manager manager.py
 
   # Which images a push to main changed; the filters are the paths each image is built from.
   changes:

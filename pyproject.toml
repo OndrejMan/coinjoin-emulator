@@ -38,17 +38,14 @@ manager = ["resources.json"]
 
 [dependency-groups]
 dev = [
+    "deptry",
+    "docker-stubs==0.1.0",
     "mypy",
     "pylint",
     "pytest",
     "ruff>=0.15.17",
-    "types-docker",
-    "types-requests",
-]
-
-[tool.uv]
-override-dependencies = [
-    "urllib3<2",
+    "types-requests==2.31.0.6",
+    "types-urllib3==1.26.25.14",
 ]
 
 [tool.pytest.ini_options]
@@ -130,3 +127,10 @@ select = ["E", "F", "I"]
 ignore = ["E501"]
 fixable = ["ALL"]
 unfixable = []
+
+[tool.deptry]
+extend_exclude = ["(^|/)vendor/"]
+
+[tool.deptry.per_rule_ignores]
+# Loaded by the HTTP and zoneinfo libraries.
+DEP002 = ["PySocks", "tzdata"]
