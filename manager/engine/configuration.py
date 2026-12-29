@@ -68,6 +68,8 @@ class WasabiConfig:
     redcoin_isolation: bool | None = None  # requires version >= 2.0.3
     postmix_spends: list[PostmixSpendConfig] | None = None
     postmix_fee_rate: int | None = None  # sat/vB for this wallet's withdrawals
+    postmix_max_wait_rounds: int | None = None
+    postmix_target_percent: float | None = None  # share of wallet value, defaults to 100 when waiting
 
 
 @dataclass
@@ -127,7 +129,25 @@ class ScenarioConfig:
 
     def __post_init__(self) -> None:
         for wallet in self.wallets:
-            self.wallet_target(wallet)
+            target = self.wallet_target(wallet)
+            if wallet.wasabi is None:
+                continue
+            percent = wallet.wasabi.postmix_target_percent
+            if percent is not None and (isinstance(percent, bool) or not isinstance(percent, (float, int))
+                                        or not 0 < percent <= 100):
+                raise ValueError("postmix_target_percent must be a number in (0, 100]")
+            wait = wallet.wasabi.postmix_max_wait_rounds
+            if wait is None:
+                continue
+            if not _is_integer(wait) or wait <= 0:
+                raise ValueError("postmix_max_wait_rounds must be a positive integer")
+            if (wallet.version or self.default_version) not in RPC_TARGET_VERSIONS or not isinstance(target, int):
+                raise ValueError("postmix_max_wait_rounds requires an explicit Wasabi 2.6.0 or latest anonymity target")
+            if not wallet.wasabi.postmix_spends or wallet.stop_blocks or wallet.stop_rounds:
+                raise ValueError("postmix_max_wait_rounds requires scheduled withdrawals and no fixed wallet stop")
+            if not wallet.funds or any(isinstance(f, FundConfig) and (f.delay_rounds or f.delay_blocks)
+                                       for f in wallet.funds):
+                raise ValueError("postmix_max_wait_rounds requires all wallet funding up front")
 
     def wallet_target(self, wallet: WalletConfig) -> int | str | None:
         """Resolve the requested anonymity target before applying client support checks."""
@@ -239,7 +259,8 @@ class ScenarioConfig:
             else:
                 funds.append(fund)  # fallback
         
-        legacy_wasabi_fields = {"anon_score_target", "redcoin_isolation", "postmix_fee_rate"}
+        legacy_wasabi_fields = {"anon_score_target", "redcoin_isolation", "postmix_fee_rate",
+                                "postmix_max_wait_rounds", "postmix_target_percent"}
         if legacy_wasabi_fields.intersection(wallet_data):
             raise ValueError("flat Wasabi wallet settings are unsupported; use the wasabi object")
 
@@ -249,6 +270,8 @@ class ScenarioConfig:
             "anon_score_target": nested_wasabi.get("anon_score_target"),
             "redcoin_isolation": nested_wasabi.get("redcoin_isolation"),
             "postmix_fee_rate": nested_wasabi.get("postmix_fee_rate"),
+            "postmix_max_wait_rounds": nested_wasabi.get("postmix_max_wait_rounds"),
+            "postmix_target_percent": nested_wasabi.get("postmix_target_percent"),
             "postmix_spends": None if postmix_spends is None else cls._parse_postmix_spends(postmix_spends, "Wasabi"),
         }
         wasabi_config = None
@@ -360,7 +383,8 @@ class ScenarioConfig:
             return {
                 key: value.value if isinstance(value, Enum) else value
                 for key, value in items
-                if value is not None or key not in ("distributor_fee_rate", "postmix_fee_rate")
+                if value is not None or key not in ("distributor_fee_rate", "postmix_fee_rate",
+                                                    "postmix_max_wait_rounds", "postmix_target_percent")
             }
 
         stored = asdict(self, dict_factory=unwrap)
