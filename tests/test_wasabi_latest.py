@@ -8,15 +8,11 @@ import pytest
 
 from manager.engine.configuration import ScenarioConfig, WalletConfig, WasabiConfig
 from manager.engine.wasabi_engine import WasabiEngine, upstream_builds
-from manager.wasabi_backend_factory import (
-    BackendArchitecture,
-    detect_backend_architecture,
-    get_backend_image_names,
-)
+from manager.wasabi_backend_factory import get_backend_image_names
 from manager.wasabi_clients import WasabiClient
 from manager.wasabi_clients.wasabi_client_latest import WasabiClientLatest
 from manager.wasabi_clients.wasabi_client_v26 import WasabiClientV26
-from manager.wasabi_versions import has_backend
+from manager.wasabi_versions import BackendArchitecture, detect_backend_architecture, has_backend
 
 CONTAINERS = Path(__file__).resolve().parents[1] / "containers"
 

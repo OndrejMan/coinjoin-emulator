@@ -3,13 +3,35 @@
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar, Self
+from typing import ClassVar, NotRequired, Self, TypedDict
 
 from manager import wasabi_versions
 
+
+class _ResourceValues(TypedDict):
+    cpu: float
+    memory_mib: int
+    cpu_limit: NotRequired[float]
+
+
+def _validate_profile(role: str, profile: dict[str, object]) -> None:
+    versions = profile.get("versions")
+    if not isinstance(versions, list) or not versions or not all(isinstance(v, str) and v for v in versions):
+        raise ValueError(f"{role}: versions must be a non-empty list of version strings")
+    maximum = profile.get("max_clients")
+    if not isinstance(maximum, int) or isinstance(maximum, bool) or maximum < 1:
+        raise ValueError(f"{role}: max_clients must be a positive integer")
+    unknown = profile.keys() - {"versions", "max_clients", "cpu", "cpu_limit", "memory_mib"}
+    if unknown:
+        raise ValueError(f"{role}: unknown profile fields: {sorted(unknown)}")
+
+
 _MODEL = json.loads(Path(__file__).with_suffix(".json").read_text(encoding="utf-8"))
-if _MODEL["schema_version"] != 2:
+if _MODEL["schema_version"] != 3:
     raise ValueError("Unsupported emulator resource model version")
+for _role, _base in _MODEL["containers"].items():
+    for _profile in _base.get("profiles", []):
+        _validate_profile(_role, _profile)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -24,19 +46,21 @@ class ContainerResources:
     __LIMIT_MULTIPLIER: ClassVar[float] = _MODEL["kubernetes_limit_multiplier"]
 
     @classmethod
-    def for_role(
-        cls, role: str, *, client_count: int | None = None, separate_coordinator: bool = True, has_backend: bool = True
-    ) -> Self:
-        """Resolve the role once so reservation and launch use the same values."""
-        profile = _MODEL["containers"][role]
-        if small := profile.get("small_run" if separate_coordinator else "integrated_small_run"):
+    def for_role(cls, role: str, *, version: str | None = None, client_count: int | None = None) -> Self:
+        """Use the first matching profile for the shared Wasabi service version, if any."""
+        base = _MODEL["containers"][role]
+        for profile in base.get("profiles", []):
+            if version not in profile["versions"]:
+                continue
             if client_count is None:
                 raise ValueError(f"{role} requires the scenario's client count")
-            if client_count <= small["max_clients"]:
-                profile = profile | small
-            elif separate_coordinator and has_backend and client_count <= _MODEL["wasabi_26_memory_max_clients"]:
-                # The 2.6 layout needs the larger CPU budget before it needs more RAM.
-                profile = profile | {"memory_mib": small["memory_mib"]}
+            if client_count <= profile["max_clients"]:
+                return cls.from_profile(base | profile)
+        return cls.from_profile(base)
+
+    @classmethod
+    def from_profile(cls, profile: _ResourceValues) -> Self:
+        """Compute implicit limits only after applying the selected fields."""
         cpu = profile["cpu"]
         memory = profile["memory_mib"]
         return cls(
@@ -57,20 +81,20 @@ def pod_resources(resources: ContainerResources) -> dict[str, dict[str, float | 
 
 def export_profiles() -> dict[str, object]:
     """Resolve both sides of each size boundary without loading a container driver."""
-    tiers = {"small_run": True, "integrated_small_run": False}
     containers = {}
-    for role, profile in _MODEL["containers"].items():
-        boundaries = [profile[k]["max_clients"] for k in tiers if k in profile]
-        default_count = max([_MODEL["wasabi_26_memory_max_clients"], *boundaries]) + 1
+    for role, base in _MODEL["containers"].items():
         containers[role] = {
-            "node_ports": profile["node_ports"],
-            **pod_resources(ContainerResources.for_role(role, client_count=default_count)),
+            "node_ports": base["node_ports"],
+            **pod_resources(ContainerResources.from_profile(base)),
+            "profiles": [
+                {
+                    "versions": profile["versions"],
+                    "max_clients": profile["max_clients"],
+                    **pod_resources(ContainerResources.from_profile(base | profile)),
+                }
+                for profile in base.get("profiles", [])
+            ],
         }
-        for key, separate in tiers.items():
-            if key in profile:
-                maximum = profile[key]["max_clients"]
-                resolved = ContainerResources.for_role(role, client_count=maximum, separate_coordinator=separate)
-                containers[role][key] = {"max_clients": maximum, **pod_resources(resolved)}
 
     # Ordered from the most recent version down to the default for older wallets.
     versions = [
@@ -80,12 +104,14 @@ def export_profiles() -> dict[str, object]:
         "0",
     ]
     return {
-        "schema_version": 3,
-        "wasabi_26_memory_max_clients": _MODEL["wasabi_26_memory_max_clients"],
+        "schema_version": 4,
         "containers": containers,
         "wasabi_versions": [
             {
                 "since": version,
+                "service_version": wasabi_versions.get_backend_version(
+                    wasabi_versions.detect_backend_architecture({version})
+                ),
                 "client": wasabi_versions.client_resource_role(version),
                 "backend": wasabi_versions.has_backend(version),
                 "coordinator": wasabi_versions.has_coordinator(version),

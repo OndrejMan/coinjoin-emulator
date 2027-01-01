@@ -183,7 +183,7 @@ class EngineBase:
         return self._default_resources(role)
 
     def _default_resources(self, role: str) -> ContainerResources:
-        return ContainerResources.for_role(role, separate_coordinator=False)
+        return ContainerResources.for_role(role)
 
     def btc_node_container(self):
         node_volumes = None

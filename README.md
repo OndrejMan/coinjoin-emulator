@@ -162,19 +162,28 @@ the cluster with a kubeconfig should omit the flag.
 
 With `--preallocate-pods`, the manager creates all pods and Services before any pod starts.
 
-[`manager/resources.json`](manager/resources.json) (schema 2) defines each engine
+[`manager/resources.json`](manager/resources.json) (schema 3) defines each engine
 role's CPU request (`cpu`, in cores), memory request (`memory_mib`) and NodePort count.
 The manager resolves each role into one immutable `ContainerResources` value with
 CPU and memory requests and limits. It applies the multiplier to memory and to
 CPU only when the role has no explicit CPU limit. Kubernetes and OpenShift use
 the resolved values directly.
 
-Wasabi runs with a separate coordinator (2.6.0 and `latest`) apply `small_run`
-through 27 scenario wallets, inclusive. The 2.6.0 layout has both a backend
-and a coordinator. It keeps the smaller memory requests and limits through
-32 wallets (`wasabi_26_memory_max_clients`), while CPU changes at 28.
-For `latest`, CPU and memory both change at 28. Memory limits are 1.5 times
-the request.
+A role can list ordered `profiles`. The first entry whose `versions` contains
+the exact shared backend or coordinator image tag and whose `max_clients` is
+at least the wallet count overrides only the fields it supplies. Each entry
+inherits directly from the role defaults. Without a match the defaults apply.
+The multiplier is applied after selection. Per-run overrides are applied last.
+
+A mixed scenario uses one shared service version, including when a delayed
+wallet or the distributor requires the separate coordinator. The wallet version
+still determines its client role. Older clients use service tag `2.0.4` when
+the backend coordinates, the split layout uses `2.6.0`, and the coordinator-only
+layout uses the literal tag `latest`.
+
+For example, the first coordinator profile changes CPU and memory through 27
+wallets. The next profile changes only memory for 28–32 wallets on Wasabi 2.6.
+For `latest`, CPU and memory both change at 28. The table shows Wasabi 2.6.
 
 | Pod | CPU request / limit (≤27) | Smaller memory request | CPU request / limit (≥28) | Larger memory request |
 | --- | --- | --- | --- | --- |
@@ -184,7 +193,7 @@ the request.
 | Distributor | 0.15 / 1.5 | 512 MiB | 0.5 / 1.5 | 768 MiB |
 | Standard client | 0.075 / 0.151 | 448 MiB | 0.1 / 0.151 | 640 MiB |
 
-When the backend also coordinates rounds, `integrated_small_run` keeps its
+When the backend also coordinates rounds, the `2.0.4` profile keeps its
 request at 1.25 CPU and 768 MiB and a standard client's request at 0.1 CPU
 and 512 MiB through 27 wallets. Bitcoin Core and the distributor keep their
 base sizes for that layout. JoinMarket uses the base profiles at every size.
@@ -195,7 +204,7 @@ The tests in `tests/test_pod_preallocation.py` compare the model with the pod an
 Service manifests for Wasabi and JoinMarket.
 
 Run `python3 -m manager.resources` in the emulator checkout to export the resolved
-Kubernetes quantities, size variants and client version rules (schema 3). The
+Kubernetes quantities, ordered profiles and client version rules (schema 4). The
 export uses only the Python standard library. The source JSON remains private
 to the emulator. Regenerate the pipeline snapshot and the Lab's offline costs
 as described in the pipeline's `docs/architecture.md` under Emulation quota.

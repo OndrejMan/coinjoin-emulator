@@ -22,17 +22,22 @@ from manager.engine.wasabi_postmix import WasabiPostmix
 from manager.exceptions import PodReservationError
 from manager.resources import ContainerResources
 from manager.wasabi_backend_factory import (
-    BackendArchitecture,
     create_backend,
     create_coordinator,
-    detect_backend_architecture,
     get_backend_image_names,
-    get_backend_version,
 )
 from manager.wasabi_backend_protocol import WasabiBackendProtocol
 from manager.wasabi_clients import WasabiClient
 from manager.wasabi_coordinator_protocol import WasabiCoordinatorProtocol
-from manager.wasabi_versions import RPC_TARGET_VERSIONS, client_resource_role, version_at_least, version_below
+from manager.wasabi_versions import (
+    RPC_TARGET_VERSIONS,
+    BackendArchitecture,
+    client_resource_role,
+    detect_backend_architecture,
+    get_backend_version,
+    version_at_least,
+    version_below,
+)
 
 SUCCESSFUL_BROADCAST_RE = re.compile(
     r"successfully\s+broadcast(?:ed)?\s+(?:the\s+)?coinjoin(?:\s+transaction)?:\s*([0-9a-f]{64})",
@@ -166,8 +171,7 @@ class WasabiEngine(EngineBase):
 
     def _default_resources(self, role: str) -> ContainerResources:
         return ContainerResources.for_role(
-            role, client_count=len(self.scenario.wallets), separate_coordinator=self.runs_coordinator(),
-            has_backend=self.runs_backend(),
+            role, client_count=len(self.scenario.wallets), version=get_backend_version(self.architecture()),
         )
 
     def wasabi_service_env(self) -> dict[str, str]:

@@ -12,6 +12,7 @@ import pytest
 import requests
 from kubernetes.client.exceptions import ApiException
 
+from manager import resources as resource_model
 from manager.driver.kubernetes import START_GATE
 from manager.driver.openshift import OpenshiftDriver
 from manager.engine.configuration import ScenarioConfig, WalletConfig
@@ -20,7 +21,7 @@ from manager.engine.wasabi_engine import WasabiEngine
 from manager.exceptions import KubernetesResourceQuotaError, PodReservationError, StartupError, StartupQuotaError
 from manager.resources import ContainerResources, export_profiles
 from manager.wasabi_clients import WasabiClient
-from manager.wasabi_versions import version_at_least
+from manager.wasabi_versions import get_backend_version, version_at_least
 from tests.test_kubernetes_driver_contract import driver
 from tests.test_pipeline_contract import load_entrypoint
 
@@ -83,11 +84,13 @@ def test_resource_model_matches_the_pods_and_services_sent_to_kubernetes(cluster
     pods = cluster.client.create_namespaced_pod.call_args_list
     services = cluster.client.create_namespaced_service.call_args_list
     model = json.loads((Path(__file__).parents[1] / "manager/resources.json").read_text(encoding="utf-8"))
+    version_key = {"2.0.3": "2.0.4"}.get(version, version)
     roles = ["btc-node", *base, *([client] * len(engine.scenario.wallets))]
     for role, pod, service in zip(roles, pods, services, strict=True):
         profile = model["containers"][role]
-        tier = "small_run" if "wasabi-coordinator" in base else "integrated_small_run"
-        profile = profile | profile.get(tier, {})
+        profile = profile | next(
+            (item for item in profile.get("profiles", []) if version_key in item["versions"]), {}
+        )
         cpu, mib = profile["cpu"], profile["memory_mib"]
         cpu_limit = profile.get("cpu_limit", cpu * 1.5)
         container = pod.kwargs["body"]["spec"]["containers"][0]
@@ -140,7 +143,7 @@ def test_smaller_requests_preserve_cpu_limits_for_bursts():
         ("wasabi-client-distributor", 0.15, 1.5, 512),
         ("wasabi-client", 0.075, 0.151, 448),
     ]:
-        resources = ContainerResources.for_role(role, client_count=17)
+        resources = ContainerResources.for_role(role, version="2.6.0", client_count=17)
         assert (resources.cpu_request, resources.cpu_limit) == (request, limit)
         assert (resources.memory_request_mib, resources.memory_limit_mib) == (memory, 1.5 * memory)
 
@@ -169,16 +172,50 @@ def test_exported_profiles_match_size_dependent_pods(cluster, count):
         engine.client_container(0, engine.scenario.wallets[0], {}),
     ])
     model = export_profiles()
-    assert model["wasabi_26_memory_max_clients"] == 32
+    assert model["schema_version"] == 4
     profiles = model["containers"]
     roles = ["btc-node", "wasabi-backend", "wasabi-coordinator", "wasabi-client-distributor", "wasabi-client"]
     for role, call in zip(roles, cluster.client.create_namespaced_pod.call_args_list, strict=True):
         profile = profiles[role]
-        assert profile["small_run"]["max_clients"] == 27
-        cpu = profile["small_run"] if count <= 27 else profile
-        memory = profile["small_run"] if count <= 32 else profile
+        first, second = profile["profiles"][:2]
+        assert first["max_clients"] == 27 and "2.6.0" in first["versions"]
+        assert second["max_clients"] == 32 and second["versions"] == ["2.6.0"]
+        expected = first if count <= 27 else second if count <= 32 else profile
         actual = call.kwargs["body"]["spec"]["containers"][0]["resources"]
-        assert actual == {k: {"cpu": cpu[k]["cpu"], "memory": memory[k]["memory"]} for k in ("requests", "limits")}
+        assert actual == {k: expected[k] for k in ("requests", "limits")}
+
+
+@pytest.mark.parametrize("bad", [{"versions": "2.6.0"}, {"versions": []}, {"max_clients": 0}, {"cpus": 1}])
+def test_invalid_profile_is_rejected_before_start(bad):
+    profile = {"versions": ["2.6.0"], "max_clients": 27, "cpu": 0.25}
+    with pytest.raises(ValueError, match="btc-node"):
+        resource_model._validate_profile("btc-node", profile | bad)
+
+
+def test_ordered_profiles_match_exact_versions_and_inherit_only_from_base(monkeypatch):
+    base = resource_model._MODEL["containers"]["wasabi-coordinator"]
+    monkeypatch.setitem(base, "profiles", [
+        {"versions": ["3.0", "latest"], "max_clients": 7, "cpu": 0.5},
+        {"versions": ["3.0"], "max_clients": 12, "memory_mib": 896},
+    ])
+    for version in ("3.0", "latest"):
+        first = ContainerResources.for_role("wasabi-coordinator", version=version, client_count=7)
+        assert first == ContainerResources(cpu_request=0.5, cpu_limit=6, memory_request_mib=2048, memory_limit_mib=3072)
+    second = ContainerResources.for_role("wasabi-coordinator", version="3.0", client_count=8)
+    assert second == ContainerResources(cpu_request=2, cpu_limit=6, memory_request_mib=896, memory_limit_mib=1344)
+    for version, count in (("3.0", 13), ("3", 1), ("latest", 8)):
+        default = ContainerResources.for_role("wasabi-coordinator", version=version, client_count=count)
+        assert default == ContainerResources(cpu_request=2, cpu_limit=6, memory_request_mib=2048, memory_limit_mib=3072)
+
+
+def test_mixed_versions_use_the_shared_service_and_keep_wallet_roles(cluster):
+    engine = engine_for(cluster, "2.0.5")
+    engine.versions.update({"2.6.0", "2.0.3"})
+    engine.scenario.distributor_version = "2.6.0"
+    engine.scenario.wallets[0].version = "2.0.3"
+    assert engine.backend_container("node").resources.cpu_request == 0.25
+    assert engine.client_container(0, engine.scenario.wallets[0], {}).resources.memory_request_mib == 1024
+    assert engine.client_container(1, engine.scenario.wallets[1], {}).resources.memory_request_mib == 448
 
 
 def test_exported_layouts_cover_every_shipped_wasabi_client(cluster):
@@ -190,11 +227,12 @@ def test_exported_layouts_cover_every_shipped_wasabi_client(cluster):
         version = folder.name
         engine = engine_for(cluster, version)
         rule = next(row for row in rules if version_at_least(version, row["since"]))
+        assert rule["service_version"] == get_backend_version(engine.architecture())
         assert rule["backend"] == engine.runs_backend()
         assert rule["coordinator"] == engine.runs_coordinator()
         wallet = engine.scenario.wallets[0]
         assert engine.client_container(0, wallet, {}).resources == ContainerResources.for_role(
-            rule["client"], client_count=len(engine.scenario.wallets), separate_coordinator=rule["coordinator"]
+            rule["client"], client_count=len(engine.scenario.wallets), version=rule["service_version"]
         )
 
 
@@ -203,7 +241,7 @@ def test_exported_layouts_cover_every_shipped_wasabi_client(cluster):
 )
 def test_size_dependent_profile_requires_the_scenario_size(role):
     with pytest.raises(ValueError, match="client count"):
-        ContainerResources.for_role(role)
+        ContainerResources.for_role(role, version="2.6.0")
 
 
 def test_openshift_passes_the_explicit_cpu_limit_to_the_pod():
@@ -213,7 +251,7 @@ def test_openshift_passes_the_explicit_cpu_limit_to_the_pod():
     instance.pull_secret_path = None
     instance.ensure_service_account = Mock()
     instance._create_and_wait_for_pod = Mock()
-    instance.run("btc-node", "node:latest", resources=ContainerResources.for_role("btc-node", client_count=17))
+    instance.run("btc-node", "node:latest", resources=ContainerResources.for_role("btc-node", version="2.6.0", client_count=17))
     pod = instance._create_and_wait_for_pod.call_args.args[0]
     sizes = pod["spec"]["containers"][0]["resources"]
     assert sizes["requests"]["cpu"] == 0.25
@@ -447,7 +485,7 @@ def test_missing_gate_and_foreign_denials_are_not_capacity_waits(cluster):
     denied.body = "forbidden: missing permission"
     cluster.client.create_namespaced_pod.side_effect = denied
     with pytest.raises(ApiException):
-        cluster.run("new", "image", ports={}, resources=ContainerResources.for_role("btc-node", client_count=1))
+        cluster.run("new", "image", ports={}, resources=ContainerResources.for_role("btc-node", version="2.6.0", client_count=1))
 
 
 def test_client_recreate_preserves_quota_error(cluster):
