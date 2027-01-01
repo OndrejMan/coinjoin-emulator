@@ -24,7 +24,9 @@ class ContainerResources:
     __LIMIT_MULTIPLIER: ClassVar[float] = _MODEL["kubernetes_limit_multiplier"]
 
     @classmethod
-    def for_role(cls, role: str, *, client_count: int | None = None, separate_coordinator: bool = True) -> Self:
+    def for_role(
+        cls, role: str, *, client_count: int | None = None, separate_coordinator: bool = True, has_backend: bool = True
+    ) -> Self:
         """Resolve the role once so reservation and launch use the same values."""
         profile = _MODEL["containers"][role]
         if small := profile.get("small_run" if separate_coordinator else "integrated_small_run"):
@@ -32,6 +34,9 @@ class ContainerResources:
                 raise ValueError(f"{role} requires the scenario's client count")
             if client_count <= small["max_clients"]:
                 profile = profile | small
+            elif separate_coordinator and has_backend and client_count <= _MODEL["wasabi_26_memory_max_clients"]:
+                # The 2.6 layout needs the larger CPU budget before it needs more RAM.
+                profile = profile | {"memory_mib": small["memory_mib"]}
         cpu = profile["cpu"]
         memory = profile["memory_mib"]
         return cls(
@@ -55,7 +60,8 @@ def export_profiles() -> dict[str, object]:
     tiers = {"small_run": True, "integrated_small_run": False}
     containers = {}
     for role, profile in _MODEL["containers"].items():
-        default_count = max((profile[k]["max_clients"] for k in tiers if k in profile), default=0) + 1
+        boundaries = [profile[k]["max_clients"] for k in tiers if k in profile]
+        default_count = max([_MODEL["wasabi_26_memory_max_clients"], *boundaries]) + 1
         containers[role] = {
             "node_ports": profile["node_ports"],
             **pod_resources(ContainerResources.for_role(role, client_count=default_count)),
@@ -75,6 +81,7 @@ def export_profiles() -> dict[str, object]:
     ]
     return {
         "schema_version": 3,
+        "wasabi_26_memory_max_clients": _MODEL["wasabi_26_memory_max_clients"],
         "containers": containers,
         "wasabi_versions": [
             {

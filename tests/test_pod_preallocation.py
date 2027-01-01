@@ -100,7 +100,7 @@ def test_resource_model_matches_the_pods_and_services_sent_to_kubernetes(cluster
 
 
 @pytest.mark.parametrize("version", ["2.6.0", "latest"])
-@pytest.mark.parametrize("count,limit", [(27, 4), (28, 6)])
+@pytest.mark.parametrize("count,limit", [(27, 4), (28, 6), (32, 6), (33, 6)])
 @pytest.mark.parametrize("preallocate", [False, True])
 def test_coordinator_limit_counts_all_scenario_wallets(cluster, version, count, limit, preallocate):
     engine = engine_for(cluster, version)
@@ -114,9 +114,10 @@ def test_coordinator_limit_counts_all_scenario_wallets(cluster, version, count, 
     engine.coordinator_container(node).start(cluster)
     cluster.client.create_namespaced_pod.assert_called_once()
     pod = cluster.client.create_namespaced_pod.call_args.kwargs["body"]
+    small_memory = count <= (32 if version == "2.6.0" else 27)
     assert pod["spec"]["containers"][0]["resources"] == {
-        "requests": {"cpu": 1 if count <= 27 else 2, "memory": "1024Mi" if count <= 27 else "2048Mi"},
-        "limits": {"cpu": limit, "memory": "1536.0Mi" if count <= 27 else "3072.0Mi"},
+        "requests": {"cpu": 1 if count <= 27 else 2, "memory": "1024Mi" if small_memory else "2048Mi"},
+        "limits": {"cpu": limit, "memory": "1536.0Mi" if small_memory else "3072.0Mi"},
     }
 
 
@@ -155,7 +156,7 @@ def test_container_resources_expose_only_resolved_values():
         resources.cpu_limit = 10
 
 
-@pytest.mark.parametrize("count", [27, 28])
+@pytest.mark.parametrize("count", [27, 28, 32, 33])
 def test_exported_profiles_match_size_dependent_pods(cluster, count):
     engine = engine_for(cluster)
     engine.scenario.wallets = [WalletConfig(funds=[1]) for _ in range(count)]
@@ -167,14 +168,17 @@ def test_exported_profiles_match_size_dependent_pods(cluster, count):
         engine.distributor_container({}),
         engine.client_container(0, engine.scenario.wallets[0], {}),
     ])
-    profiles = export_profiles()["containers"]
+    model = export_profiles()
+    assert model["wasabi_26_memory_max_clients"] == 32
+    profiles = model["containers"]
     roles = ["btc-node", "wasabi-backend", "wasabi-coordinator", "wasabi-client-distributor", "wasabi-client"]
     for role, call in zip(roles, cluster.client.create_namespaced_pod.call_args_list, strict=True):
         profile = profiles[role]
         assert profile["small_run"]["max_clients"] == 27
-        selected = profile["small_run"] if count <= 27 else profile
+        cpu = profile["small_run"] if count <= 27 else profile
+        memory = profile["small_run"] if count <= 32 else profile
         actual = call.kwargs["body"]["spec"]["containers"][0]["resources"]
-        assert actual == {k: selected[k] for k in ("requests", "limits")}
+        assert actual == {k: {"cpu": cpu[k]["cpu"], "memory": memory[k]["memory"]} for k in ("requests", "limits")}
 
 
 def test_exported_layouts_cover_every_shipped_wasabi_client(cluster):

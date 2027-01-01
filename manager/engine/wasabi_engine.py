@@ -166,7 +166,8 @@ class WasabiEngine(EngineBase):
 
     def _default_resources(self, role: str) -> ContainerResources:
         return ContainerResources.for_role(
-            role, client_count=len(self.scenario.wallets), separate_coordinator=self.runs_coordinator()
+            role, client_count=len(self.scenario.wallets), separate_coordinator=self.runs_coordinator(),
+            has_backend=self.runs_backend(),
         )
 
     def wasabi_service_env(self) -> dict[str, str]:

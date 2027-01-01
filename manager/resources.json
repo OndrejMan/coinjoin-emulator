@@ -1,6 +1,7 @@
 {
   "schema_version": 2,
   "kubernetes_limit_multiplier": 1.5,
+  "wasabi_26_memory_max_clients": 32,
   "containers": {
     "btc-node": {
       "cpu": 1.0, "cpu_limit": 3.0, "memory_mib": 512, "node_ports": 2,

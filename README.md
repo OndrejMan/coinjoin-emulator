@@ -170,10 +170,13 @@ CPU only when the role has no explicit CPU limit. Kubernetes and OpenShift use
 the resolved values directly.
 
 Wasabi runs with a separate coordinator (2.6.0 and `latest`) apply `small_run`
-through 27 scenario wallets, inclusive. Only 2.6.0 needs the backend in this
-layout. Memory limits are 1.5 times the request.
+through 27 scenario wallets, inclusive. The 2.6.0 layout has both a backend
+and a coordinator. It keeps the smaller memory requests and limits through
+32 wallets (`wasabi_26_memory_max_clients`), while CPU changes at 28.
+For `latest`, CPU and memory both change at 28. Memory limits are 1.5 times
+the request.
 
-| Pod | CPU request / limit (≤27) | Memory request (≤27) | CPU request / limit (≥28) | Memory request (≥28) |
+| Pod | CPU request / limit (≤27) | Smaller memory request | CPU request / limit (≥28) | Larger memory request |
 | --- | --- | --- | --- | --- |
 | Bitcoin Core | 0.25 / 3 | 256 MiB | 1 / 3 | 512 MiB |
 | Backend | 0.25 / 3 | 640 MiB | 2 / 3 | 1024 MiB |
