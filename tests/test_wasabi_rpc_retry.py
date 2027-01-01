@@ -1,11 +1,13 @@
 """Retry behaviour of the Wasabi client RPC."""
 
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 import pytest
 import requests
 from urllib3.exceptions import MaxRetryError, NewConnectionError
 
+from manager.engine.wasabi_engine import WasabiEngine
 from manager.exceptions import RpcError
 from manager.wasabi_clients.wasabi_client_base import WasabiClientBase
 
@@ -96,17 +98,21 @@ def test_a_new_address_survives_one_connect_timeout() -> None:
     slept.assert_called_once()
 
 
-def test_retries_are_spread_out_but_not_after_the_last_attempt() -> None:
-    """Immediate retries land in the same stall, and a trailing sleep is waste."""
+def test_retries_are_spread_out_but_not_after_the_last_attempt(capsys) -> None:
     timeout = requests.exceptions.ConnectTimeout("connect timed out")
     with patch(
         "manager.wasabi_clients.wasabi_client_base.requests.post",
-        side_effect=[timeout, timeout, timeout],
-    ), patch("manager.wasabi_clients.wasabi_client_base.sleep") as slept:
+        side_effect=timeout,
+    ) as post, patch("manager.wasabi_clients.wasabi_client_base.sleep") as slept:
         with pytest.raises(requests.exceptions.ConnectTimeout):
             client().get_new_address()
 
-    assert slept.call_count == 2
+    assert post.call_count == 7
+    assert slept.call_args_list == [call(1), call(2), call(4), call(8), call(16), call(30)]
+    logs = capsys.readouterr().err.splitlines()
+    assert len(logs) == 7
+    assert "getnewaddress (attempt 7 of 7) failed" in logs[-1]
+    assert "retrying" not in logs[-1]
 
 
 def test_coins_survive_one_refused_connection() -> None:
@@ -136,13 +142,12 @@ def test_a_wallet_that_keeps_refusing_still_fails() -> None:
     assert slept.call_count == 2
 
 
-def test_an_rpc_error_is_not_retried() -> None:
-    """Only timeouts and refused connections are transient; an error from the wallet is an answer."""
+def test_an_unknown_wallet_is_not_retried() -> None:
     with patch(
         "manager.wasabi_clients.wasabi_client_base.requests.post",
         return_value=ok({"error": "no such wallet"}),
     ) as post:
-        with pytest.raises(Exception):
+        with pytest.raises(RpcError):
             client().get_new_address()
 
     assert post.call_count == 1
@@ -166,16 +171,33 @@ def test_a_new_address_survives_the_key_cache_race() -> None:
     slept.assert_called_once()
 
 
-def test_a_new_address_survives_an_empty_key_sequence() -> None:
-    """A freshly started wallet once answered getnewaddress with .NET's empty First()."""
+def test_funding_retries_only_the_pending_address_on_an_empty_key_sequence(capsys) -> None:
+    engine = WasabiEngine(SimpleNamespace(), driver=None)
+    engine.node = Mock()
+    engine.distributor = client()
     empty = {"code": -32603, "message": "Sequence contains no elements"}
-    with patch(
-        "manager.wasabi_clients.wasabi_client_base.requests.post",
-        side_effect=[ok({"error": empty}), ok({"result": {"address": "bcrt1qexample"}})],
-    ), patch("manager.wasabi_clients.wasabi_client_base.sleep") as slept:
-        assert client().get_new_address() == "bcrt1qexample"
+    answers = [
+        ok({"result": {"address": "first"}}),
+        *[ok({"error": empty}) for _ in range(6)],
+        ok({"result": {"address": "second"}}),
+        ok({"result": {"balance": 100_000_000}}),
+    ]
+    with (
+        patch("manager.engine.engine_base.DISTRIBUTOR_UTXOS", 2),
+        patch("requests.post", side_effect=answers),
+        patch("manager.wasabi_clients.wasabi_client_base.sleep") as slept,
+    ):
+        engine.fund_distributor(1)
 
-    slept.assert_called_once()
+    assert engine.node.fund_address.call_args_list == [call("first", 0.5), call("second", 0.5)]
+    delays = [1, 2, 4, 8, 16, 30]
+    assert slept.call_args_list == [call(delay) for delay in delays]
+    logs = capsys.readouterr().err.splitlines()
+    assert len(logs) == len(delays)
+    for attempt, (line, delay) in enumerate(zip(logs, delays, strict=True), start=1):
+        assert f"wasabi-client-distributor getnewaddress (attempt {attempt} of 7)" in line
+        assert "Sequence contains no elements" in line
+        assert f"retrying in {delay}s" in line
 
 
 def test_a_persisting_key_cache_race_still_fails() -> None:
@@ -186,7 +208,7 @@ def test_a_persisting_key_cache_race_still_fails() -> None:
         with pytest.raises(RpcError):
             client().get_new_address()
 
-    assert post.call_count == 3
+    assert post.call_count == 7
 
 
 def test_other_internal_errors_are_not_retried() -> None:
@@ -194,8 +216,9 @@ def test_other_internal_errors_are_not_retried() -> None:
     with patch(
         "manager.wasabi_clients.wasabi_client_base.requests.post",
         return_value=ok({"error": {"code": -32603, "message": "There is no wallet loaded."}}),
-    ) as post:
+    ) as post, patch("manager.wasabi_clients.wasabi_client_base.sleep") as slept:
         with pytest.raises(RpcError):
             client().get_new_address()
 
     assert post.call_count == 1
+    slept.assert_not_called()

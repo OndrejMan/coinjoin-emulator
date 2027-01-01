@@ -14,6 +14,7 @@ from manager.wasabi_versions import version_below
 WALLET_NAME = "wallet"
 
 RETRY_BACKOFF_SECONDS = 1
+ADDRESS_RETRY_DELAYS = (1, 2, 4, 8, 16, 30)
 COINJOIN_RETRY_DELAYS = (1, 2, 4, 8)
 JSON_RPC_INTERNAL_ERROR = -32603
 POSTMIX_SETTLEMENT_TIMEOUT_SECONDS = 300
@@ -135,8 +136,24 @@ class WasabiClientBase:
             "method": "getnewaddress",
             "params": ["label"],
         }
-        res = self._rpc(request, repeat=3)["address"]
-        return res
+        # A newly started wallet can report Started before its keys are ready.
+        # Retry only this address request, never the funding loop or its payments.
+        attempts = len(ADDRESS_RETRY_DELAYS) + 1
+        attempt = 1
+        while True:
+            try:
+                return self._rpc(request)["address"]
+            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError, RpcError) as error:
+                label = f"{self.name} getnewaddress (attempt {attempt} of {attempts})"
+                if attempt == attempts or (
+                    isinstance(error, RpcError) and not (error.args and _is_transient(error.args[0]))
+                ):
+                    print(f"{label} failed: {error}", file=sys.stderr)
+                    raise
+                delay = ADDRESS_RETRY_DELAYS[attempt - 1]
+                print(f"{label} failed: {error}, retrying in {delay}s", file=sys.stderr)
+                sleep(delay)
+                attempt += 1
 
     def get_wallet_info(self, timeout=None, wallet_name=None, *, repeat=1):
         request = {
